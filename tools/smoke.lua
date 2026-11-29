@@ -2053,6 +2053,67 @@ do
 	check(maxCalls <= 8, "trimming a title measures it a handful of times: " .. maxCalls)
 end
 
+-- The game's AddOns list hides the live-update slots with one list update, not one per
+-- slot: the list is rebuilt on every open, search keystroke and enable/disable click.
+do
+	local redraws = 0
+	local box = {}
+	function box:SetDataProvider(dp)
+		self.dp = dp
+		dp.onInvalidate = function() redraws = redraws + 1 end
+		redraws = redraws + 1
+	end
+	function box:GetDataProvider() return self.dp end
+	_G.AddonList = { ScrollBox = box }
+	Stub.Fire("ADDON_LOADED", "Blizzard_AddOnList")
+
+	-- Laid out as AddonList_Update builds it: plain addons, a group with its children,
+	-- T3Code with the slots grouped under it, and one slot at the top level (the
+	-- client's fallback for a child whose group it can't find).
+	local SLOTS = 1200
+	local names = Stub.addonNames
+	for k in pairs(names) do names[k] = nil end
+	local function build(withSlots)
+		local dp = CreateTreeDataProvider()
+		for i = 1, 20 do names[i] = "Addon" .. i dp:Insert({ addonIndex = i }) end
+		names[21] = "DBM-Core"
+		local dbm = dp:Insert({ addonIndex = 21 })
+		for i = 22, 24 do names[i] = "DBM-Child" .. i dbm:Insert({ addonIndex = i }) end
+		names[25] = "T3Code"
+		local t3 = dp:Insert({ addonIndex = 25 })
+		if withSlots then
+			for n = 1, SLOTS - 1 do names[25 + n] = ("T3Code_S%03d"):format(n) t3:Insert({ addonIndex = 25 + n }) end
+			names[25 + SLOTS] = ("T3Code_S%03d"):format(SLOTS)
+			dp:Insert({ addonIndex = 25 + SLOTS })
+		end
+		return dp
+	end
+	local function rows(dp)
+		local all, slots = 0, 0
+		for _, node in dp:EnumerateEntireRange() do
+			all = all + 1
+			if names[node:GetData().addonIndex]:match("^T3Code_S%d+$") then slots = slots + 1 end
+		end
+		return all, slots
+	end
+
+	local dp = build(true)
+	redraws = 0
+	AddonList.ScrollBox:SetDataProvider(dp)
+	local all, slots = rows(dp)
+	check(slots == 0, "the AddOns list hides every live-update slot")
+	check(all == 25, "the AddOns list keeps every other addon: " .. all)
+	check(#dp.node.nodes[21].nodes == 3, "a group's own children stay under it")
+	check(redraws <= 2, "hiding " .. SLOTS .. " slots costs one list update, not one per slot: " .. redraws)
+
+	-- A search that matches no slot leaves the list alone.
+	dp = build(false)
+	redraws = 0
+	AddonList.ScrollBox:SetDataProvider(dp)
+	check(redraws == 1, "a list without slots isn't updated again: " .. redraws)
+	_G.AddonList = nil
+end
+
 -- Exhaustion
 Stub.now = Stub.now + 2
 ns.Transport.slotCursor = ns.Transport.slotCount + 1

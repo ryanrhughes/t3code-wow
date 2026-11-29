@@ -336,8 +336,11 @@ _G.C_GamePad = {
 
 Stub.slotCount = 600
 Stub.loadedSlots = {}
+Stub.addonNames = {} -- addon index -> folder name, for the AddOns list
 _G.C_AddOns = {
 	GetAddOnMetadata = function(_, key) return key == "Version" and "0.6.0" or nil end,
+	GetAddOnName = function(index) return Stub.addonNames[index] end,
+	GetAddOnInfo = function(index) return Stub.addonNames[index] end,
 	DoesAddOnExist = function(name)
 		local n = tonumber(name:match("T3Code_S(%d+)"))
 		return n ~= nil and n <= Stub.slotCount
@@ -370,6 +373,51 @@ _G.ScrollUtil = { InitScrollBoxListWithScrollBar = function(box, _, view) box._v
 _G.CreateDataProvider = function(items)
 	local dp = { _items = items or {} }
 	function dp:Insert(x) table.insert(self._items, x) end
+	return dp
+end
+-- The tree data provider the AddOns list uses. As in the client, every Insert and
+-- Remove on a node invalidates the provider, and a ScrollBox showing it answers each
+-- invalidation with an immediate full update. `invalidations` counts them.
+local TreeNode = {}
+TreeNode.__index = TreeNode
+local function NewTreeNode(dp, parent, data)
+	return setmetatable({ nodes = {}, dataProvider = dp, parent = parent, data = data }, TreeNode)
+end
+function TreeNode:GetData() return self.data end
+function TreeNode:GetNodes() return self.nodes end
+function TreeNode:GetParent() return self.parent end
+function TreeNode:Insert(data)
+	local node = NewTreeNode(self.dataProvider, self, data)
+	table.insert(self.nodes, node)
+	self.dataProvider:Invalidate()
+	return node
+end
+function TreeNode:Remove(node, skipInvalidation)
+	for i, n in ipairs(self.nodes) do
+		if n == node then
+			table.remove(self.nodes, i)
+			if not skipInvalidation then self.dataProvider:Invalidate() end
+			return n
+		end
+	end
+end
+function TreeNode:Flush() self.nodes = {} self.dataProvider:Invalidate() end
+_G.CreateTreeDataProvider = function()
+	local dp = { invalidations = 0 }
+	dp.node = NewTreeNode(dp, nil, nil)
+	function dp:Insert(data) return self.node:Insert(data) end
+	function dp:Remove(node) if node then node.parent:Remove(node) end end
+	function dp:Invalidate()
+		self.invalidations = self.invalidations + 1
+		if self.onInvalidate then self.onInvalidate() end
+	end
+	function dp:EnumerateEntireRange()
+		local all = {}
+		local function walk(n) for _, c in ipairs(n.nodes) do all[#all + 1] = c walk(c) end end
+		walk(self.node)
+		local i = 0
+		return function() i = i + 1 if all[i] then return i, all[i] end end
+	end
 	return dp
 end
 _G.MenuUtil = { CreateContextMenu = function(owner, gen) gen(owner, Stub.MenuRoot()) end }
