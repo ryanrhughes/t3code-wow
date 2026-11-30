@@ -19,6 +19,12 @@ test('a windowed client on the external screen, found by pid over a same-named w
   assert.deepEqual([w.x, w.y, w.scale], [1600, -300, 1]);
 });
 
+test('with the client\'s pid known, another running client\'s window is not taken', () => {
+  const info = { windows: [win(9, 10, 10, 800, 600), win(5, 0, 0, 1512, 30, { layer: 25 })], screens };
+  assert.equal(pickMacWindow(info, 5).found, false);
+  assert.equal(pickMacWindow(info, undefined).found, true);
+});
+
 test('ignores menus and tiny windows, and reports a window on another Space as hidden', () => {
   const info = { windows: [win(5, 0, 0, 1512, 30, { layer: 25 }), win(5, 0, 0, 40, 40), win(5, 0, 0, 1512, 982, { onscreen: false })], screens };
   const w = pickMacWindow(info, 5);
