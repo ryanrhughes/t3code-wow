@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { pickModelSelection, modelChoices, chosenModelSelection, effortLevels, effortOf, withEffort } from '../src/t3.js';
+import http from 'node:http';
+import { T3Client, pickModelSelection, modelChoices, chosenModelSelection, effortLevels, effortOf, withEffort } from '../src/t3.js';
 
 const sel = (instanceId, model) => ({ instanceId, model, options: [] });
 const providers = [
@@ -110,3 +111,28 @@ test('reasoning levels: read from the model, set on a selection', () => {
   assert.throws(() => withEffort(sel, 'ultrathink', providers), /doesn't offer ultrathink/);
   assert.throws(() => withEffort({ instanceId: 'claude', model: 'plain' }, 'low', providers), /no reasoning levels/);
 });
+
+// A server that issues tickets only at `ticketPath`: the client asks the paths in order
+// and opens the socket with the ticket it got.
+for (const [server, ticketPath, asked] of [
+  ['Nightly', '/api/auth/websocket-ticket/rpc', ['/api/auth/websocket-ticket/rpc']],
+  ['Beta', '/api/auth/websocket-ticket', ['/api/auth/websocket-ticket/rpc', '/api/auth/websocket-ticket']],
+]) {
+  test(`gets a websocket ticket from T3 Code ${server}`, { timeout: 5000 }, async (t) => {
+    const seen = [];
+    const srv = http.createServer((req, res) => {
+      seen.push(req.url);
+      res.writeHead(req.url === ticketPath ? 200 : 404).end(req.url === ticketPath ? '{"ticket":"tkt-1"}' : '');
+    });
+    const opened = new Promise((resolve) => srv.on('upgrade', (req, socket) => {
+      socket.destroy();
+      resolve(new URL(req.url, 'http://x').searchParams.get('wsTicket'));
+    }));
+    await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+    const client = new T3Client({ tokenProvider: async () => 'tok', originProvider: async () => `http://127.0.0.1:${srv.address().port}` });
+    t.after(() => (client.stop(), srv.close()));
+    client.connect();
+    assert.equal(await opened, 'tkt-1');
+    assert.deepEqual(seen, asked);
+  });
+}
