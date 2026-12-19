@@ -78,6 +78,23 @@ local rows = ns.Transcript.scrollBox._rows or {}
 check(#rows > 0, "transcript rendered " .. #rows .. " elements")
 local listRows = ns.ThreadList.scrollBox._rows or {}
 check(#listRows > 0, "thread list rendered " .. #listRows .. " rows")
+do
+	local card
+	for _, row in ipairs(listRows) do
+		if row.ed.thread then card = row.frame break end
+	end
+	local title, width = card.Title, card:GetWidth()
+	local measure, calls = title.GetStringWidth, 0
+	title.GetStringWidth = function(self) calls = calls + 1 return measure(self) end
+	ns.ThreadList:Refresh()
+	check(calls == 0, "unchanged thread cards update their clocks without measuring titles")
+	card:SetWidth(width - 40)
+	ns.ThreadList:Refresh()
+	check(calls > 0, "a narrower thread card measures its title again")
+	title.GetStringWidth = measure
+	card:SetWidth(width)
+	ns.ThreadList:Refresh()
+end
 
 -- A snapshot may leave out the transcript and the project list when the bridge knows,
 -- from the hello, that this addon already has them. It names them in `same`.
@@ -752,6 +769,202 @@ check(f._scripts.OnGamePadStick(f, "Left", 0, -1) == false, "left stick consumed
 check(down(f, "PADFORWARD") == false and f._shown == false and not ns.Gamepad.capturing, "Start closes the window and gives the controller back")
 ns.Main:Open()
 check(ns.Gamepad.capturing, "reopened window takes the controller again")
+-- The same recycled row can show a long paragraph, a code fence or a
+-- plain line. No link, highlight or picture may survive from its last use.
+do
+	local saved = ns.Store.data.view
+	local img = { n = 3, alt = "Wide screenshot", w = 900, h = 200, tw = 1024, th = 256 }
+	local msg = { r = "a", n = 9, t = "Spoken text", b = {
+		{ h = 1, runs = { { "Progress" } } },
+		{ runs = { { "View " }, { "the guide", "bi", "https://example.org/path" }, { " and " }, { "a || b", "c" } } },
+		{ code = "local x = 1\nprint(x)", lang = "lua" },
+		{ image = img }, { image = { alt = "Not available", error = "Image unavailable" } },
+		{ align = "lr", rows = { { { { "Name" } }, { { "Value" } } }, { { { "Result" } }, { { "4" } } } } },
+		{ runs = { { "See the tasks", "", "#tasks" } } },
+		{ h = 3, anchor = "#tasks", runs = { { "Tasks" } } },
+		{ lead = "[x]", d = 1, runs = { { "Ready" } } },
+		{ lead = "[ ]", d = 1, runs = { { "Later" } } },
+	} }
+	ns.Store.data.view = { id = ns.viewId, msgs = { msg } }
+	ns.Transcript:Refresh(true)
+	local box = ns.Transcript.scrollBox
+	local rows = box._rows
+	local picture, missing = rows[5], rows[6]
+	check(rows[1].frame.Speak:IsShown() and not rows[1].frame.Body:IsShown() and rows[2].ed.kind == "md", "one speaker and no duplicate plain text above the blocks")
+	check(picture.frame.Picture._texture:find("Previews\\003", 1, true) and picture.frame.Picture._texCoord[2] == 900 / 1024, "the image crops its texture padding")
+	check(picture.ed.iw <= ns.Transcript:BodyWidth() and math.abs(picture.ed.iw / picture.ed.ih - 4.5) < 0.001, "a wide image keeps its aspect ratio within the transcript")
+	check(rows[8].frame.Labels[2]._points[1][2] == rows[7].frame.Labels[2]._points[1][2], "table columns align across rows")
+	check(rows[9].frame.Hits[1].action.jump == 10, "a link can jump to a later heading in the same message")
+	local task = rows[11].frame
+	check(task.Check:IsShown(), "a completed task shows the check mark")
+	ns.Markdown.Init(task, rows[12].ed)
+	check(not task.Check:IsShown(), "the next task reusing the row can be unchecked")
+	local link = rows[3].frame
+	link.Hits[1]:Click()
+	check(ns.Markdown.IsOpen() and T3CodePreviewFrame.Box:GetText() == "https://example.org/path", "link clicks expose only the copyable destination")
+	down(f, "PAD2")
+	check(not ns.Markdown.IsOpen() and f:IsShown(), "Back closes the copy panel, leaving the window open")
+	link.Hits[2]:Click()
+	check(T3CodePreviewFrame.Box:GetText() == "a || b", "inline code also opens in the copy panel")
+	ns.Markdown.Close()
+	rows[4].frame.Hits[1]:Click()
+	check(T3CodePreviewFrame.Box:GetText() == msg.b[3].code, "copying code leaves out syntax colors and the fence label")
+	ns.Markdown.Close()
+	ns.Markdown.Init(link, rows[2].ed)
+	check(not link.Hits[1]:IsShown() and not link.Labels[2]:IsShown() and not link.Fills[1]:IsShown(), "recycled Markdown rows clear old hit areas, text and fills")
+	ns.Gamepad:Highlight(picture.frame)
+	down(f, "PAD1")
+	check(ns.Markdown.IsOpen() and T3CodePreviewFrame.Image._texture == picture.frame.Picture._texture, "A expands the selected inline picture")
+	down(f, "PAD2")
+	check(not ns.Markdown.IsOpen() and f:IsShown() and ns.Gamepad.capturing, "B closes just the picture")
+	ns.Markdown.InitImage(picture.frame, missing.ed)
+	check(not picture.frame.Picture:IsShown() and picture.frame.Picture._texture == nil and picture.frame.Caption:GetText() == "Not available", "a missing image shows its caption without stale pixels")
+	ns.Store.data.view = saved
+	ns.Transcript:Refresh(true)
+	ns.Gamepad:SelectDefault()
+end
+-- HTML is a sequence of pictures of the same page. A click on a scaled
+-- picture must reach the right original pixel, at most once per update.
+do
+	local saved, cursor = ns.Store.data.view, GetCursorPosition
+	local image = { n = 7, html = true, page = "page-token", alt = "Chart", w = 728, h = 768, tw = 1024, th = 1024,
+		down = true, targets = { { 84, 40 }, { 176, 40 } } }
+	local msg = { r = "h", n = 1, t = "Chart", b = { { image = image } } }
+	ns.Store.data.view = { id = ns.viewId, msgs = { msg } }
+	ns.Transcript:Refresh(true)
+	local box, queue = ns.Transcript.scrollBox, ns.Transport.queue
+	local row = box._rows[2].frame
+	check(not box._rows[1].frame.Speak:IsShown() and row.Picture:IsShown(), "a published HTML card has no speech button")
+	row.Picture._left, row.Picture._top = 24, 620
+	row._scale = 1.25
+	_G.GetCursorPosition = function() return (24 + row.Picture:GetWidth() / 4) * 1.25, (620 - row.Picture:GetHeight() / 2) * 1.25 end
+	local before = #queue
+	row:Click()
+	row:Click()
+	check(#queue == before + 1 and ns.Html.Busy(image), "a second click waits for the updated page")
+	local cmd = table.remove(queue)
+	check(cmd.verb == "page" and cmd.args[1] == ns.viewId and cmd.args[2] == image.page and cmd.args[3] == 7
+		and cmd.args[4] == "click" and cmd.args[5] == 182 and cmd.args[6] == 384, "clicks use the original pixels, accounting for the UI scale and margins")
+	_G.GetCursorPosition = cursor
+	ns:Fire("CommandResult", { id = cmd.id, ok = true })
+	check(ns.Html.Busy(image), "acknowledging a click does not complete it")
+	image.done = cmd.id
+	ns:Fire("DataChanged")
+	check(not ns.Html.Busy(image), "an unchanged texture can complete a click")
+	row = box._rows[2].frame
+	row._scripts.OnClick(row, "RightButton")
+	local panel = T3CodeHtmlFrame
+	check(ns.Html.IsOpen() and panel.Next:IsEnabled() and not panel.Prev:IsEnabled(), "right-click opens a paged HTML view")
+	panel._scripts.OnMouseWheel(panel, 1)
+	check(#queue == before, "cannot scroll above the first screen")
+	panel._scripts.OnMouseWheel(panel, -1)
+	cmd = table.remove(queue)
+	check(cmd.args[4] == "next" and not panel.Next:IsEnabled(), "the mouse wheel requests the next screen")
+	image.n, image.done, image.down, image.up = 8, cmd.id, nil, true
+	ns:Fire("DataChanged")
+	check(panel.Image._texture:find("Previews\\008", 1, true) and panel.Prev:IsEnabled() and not panel.Next:IsEnabled(), "the open page follows the new texture and scroll position")
+	down(f, "PAD2")
+	check(not ns.Html.IsOpen() and f:IsShown() and ns.Gamepad.capturing, "Back closes only the page")
+	ns.Gamepad:Highlight(box._rows[2].frame)
+	down(f, "PAD1")
+	down(f, "PADDRIGHT")
+	down(f, "PAD1")
+	cmd = table.remove(queue)
+	check(panel.Marker:IsShown() and cmd.args[3] == 8 and cmd.args[5] == 176 and cmd.args[6] == 40, "controller selection clicks a control in the new screen")
+	ns:Fire("CommandResult", { id = cmd.id, ok = false, msg = "Page changed" })
+	check(not ns.Html.Busy(image), "a rejected page action leaves the controls usable")
+	down(f, "PAD3")
+	cmd = table.remove(queue)
+	check(cmd.args[4] == "reset", "X resets the page")
+	image.done = cmd.id
+	ns:Fire("DataChanged")
+	ns.Store.data.view = saved
+	ns:Fire("DataChanged")
+	check(not ns.Html.IsOpen() and not panel.Image._texture and #queue == before, "a removed page releases its overlay and does not replay input")
+	ns.Transcript:Refresh(true)
+	ns.Gamepad:SelectDefault()
+end
+-- Performance invariants for Markdown and HTML cards: clicks, streaming updates,
+-- live status changes and unrelated snapshots avoid rebuilding the ScrollBox or
+-- re-painting unchanged panels and blocks, while keeping anchor jumps isolated.
+do
+	local savedView, savedKey, cursor = ns.Store.data.view, ns.Store.viewKey, GetCursorPosition
+	local th = ns.Store:Thread(ns.viewId)
+	local savedStatus, savedLabel, savedStart = th.s, th.l, th.st
+	th.s, th.l, th.st = "working", "Step 1", time() - 5
+	local function makeView(streamText, htmlN, htmlDone, extraBlock)
+		local blocks = {
+			{ runs = { { "Jump ", "" }, { "ahead", "", "#end" } } },
+			{ code = "local n = 1", lang = "lua" },
+		}
+		if extraBlock then table.insert(blocks, { runs = { { extraBlock } } }) end
+		table.insert(blocks, { h = 3, anchor = "#end", runs = { { "End" } } })
+		return {
+			id = ns.viewId,
+			msgs = {
+				{ r = "a", n = 1, t = "Rich", b = blocks },
+				{ r = "h", n = 2, t = "Card", b = { { image = {
+					n = htmlN, html = true, page = "perf-page", alt = "Card",
+					w = 728, h = 768, tw = 1024, th = 1024, down = true, done = htmlDone,
+					targets = { { 80, 40 } },
+				} } } },
+				{ r = "a", n = 3, live = true, t = "Live", b = { { runs = { { streamText } } } } },
+			},
+		}
+	end
+	ns.Store.data.view, ns.Store.viewKey = makeView("Hello", 7), "perf-1"
+	ns.Transcript:Refresh(true)
+	local box = ns.Transcript.scrollBox
+	local dp0 = ns.Transcript.dp
+	local codeLayout = box._rows[3].ed.layout
+	local jumpBefore = box._rows[2].ed.hits[1].jump
+	local cardRow = box._rows[6].frame
+	cardRow.Picture._left, cardRow.Picture._top = 20, 600
+	_G.GetCursorPosition = function() return 100, 500 end
+	local qBefore = #ns.Transport.queue
+	cardRow:Click()
+	local clickCmd = table.remove(ns.Transport.queue)
+	_G.GetCursorPosition = cursor
+	check(ns.Transcript.dp == dp0 and cardRow.Action:GetText() == "Updating…", "clicking an HTML card updates its action in place without rebuilding the transcript")
+	ns:Fire("CommandResult", { id = clickCmd.id, ok = false, msg = "busy" })
+	check(ns.Transcript.dp == dp0 and cardRow.Action:GetText() == "Enlarge to scroll", "a rejected HTML action clears in place without rebuilding the transcript")
+
+	-- Unrelated DataChanged while enlarged HTML panel is open does not repaint its texture.
+	ns.Html.Open(box._rows[6].ed.image)
+	local panel = T3CodeHtmlFrame
+	local origSetTex, texCalls = panel.Image.SetTexture, 0
+	panel.Image.SetTexture = function(self, ...) texCalls = texCalls + 1 return origSetTex(self, ...) end
+	ns:Fire("DataChanged")
+	check(texCalls == 0, "unrelated DataChanged does not repaint the enlarged HTML texture")
+	box._rows[6].ed.image.n = 8
+	ns:Fire("DataChanged")
+	check(texCalls == 1 and panel.Image._texture:find("Previews\\008", 1, true), "a new HTML texture still repaints the enlarged panel")
+	panel.Image.SetTexture = origSetTex
+	ns.Html.Close()
+
+	-- Same-height streaming update and HTML texture update patch in place and reuse cached blocks.
+	ns.Store.data.view, ns.Store.viewKey = makeView("Hello world", 9), "perf-2"
+	ns.Transcript:Refresh()
+	check(ns.Transcript.dp == dp0 and box._rows[3].ed.layout == codeLayout, "same-height streaming reuses cached block layouts and patches in place")
+	check(box._rows[8].frame.Labels[1]:GetText() == "Hello world" and box._rows[6].frame.Picture._texture:find("Previews\\009", 1, true), "in-place patch updates both the streaming paragraph and HTML texture")
+
+	-- Live status label changes update the live note in place without rebuilding the transcript.
+	th.l = "Step 2"
+	ns.Transcript:Refresh()
+	local liveRow = box._rows[#box._rows]
+	check(ns.Transcript.dp == dp0 and liveRow.ed.live and liveRow.frame.Text:GetText():find("Step 2", 1, true), "live status label changes update in place without rebuilding the transcript")
+
+	-- Inserting a block before an anchor shifts the jump target without mutating the cached layout.
+	ns.Store.data.view, ns.Store.viewKey = makeView("Hello world", 9, nil, "Inserted paragraph"), "perf-3"
+	ns.Transcript:Refresh()
+	check(box._rows[2].ed.hits[1].jump == jumpBefore + 1 and box._rows[2].ed.layout.hits[1].jump == nil, "anchor jump targets stay accurate when cached blocks shift")
+
+	check(#ns.Transport.queue == qBefore, "perf checks left no queued commands")
+	th.s, th.l, th.st = savedStatus, savedLabel, savedStart
+	ns.Store.data.view, ns.Store.viewKey = savedView, savedKey
+	ns.Transcript:Refresh(true)
+	ns.Gamepad:SelectDefault()
+end
 -- Commands and skills from the controller: the bar's insert button, then a row.
 do
 	local saved = ns.Store.commands
@@ -1519,6 +1732,10 @@ do
 	check(ns.Color("gold", "Start") == "|c" .. ns.Theme.ACCENT_HEX .. "Start|r", "a heading uses the accent instead of the game's gold")
 	-- Every color text carries is the theme's, so a light theme stays readable.
 	local mk = ns.Theme.MARKUP
+	do
+		local palette = ns.Markdown.Palette()
+		check(ns.Theme.Contrast(palette.muted, palette.overlay) >= 4.5, "a long quote stays readable when the theme's hint color is faint")
+	end
 	check(mk.white == "ffa9b1d6" and mk.grey == "ff565f89" and mk.red == "fff7768e" and mk.green == "ff9ece6a"
 		and mk.orange == "ffeb927b" and mk.blue == "ff7aa2f7" and mk.agent == mk.blue, "the game's text colors map to Tokyo Night's")
 	local mapped = true

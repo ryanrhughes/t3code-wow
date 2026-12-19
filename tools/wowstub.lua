@@ -42,6 +42,11 @@ local GETTERS = {
 	GetChecked = function(self) return self._checked end,
 	HasFocus = function(self) return self._focus or false end,
 	GetStringHeight = function(self) local t = (self._text or "") local n = 1 for _ in t:gmatch("\n") do n = n + 1 end return n * 14 + math.floor(#t / 80) * 14 end,
+	GetStringWidth = function(self)
+		local text = (self._text or ""):gsub("||", "|")
+		local _, count = text:gsub("[^\128-\191]", "")
+		return count * 7
+	end,
 	GetScrollPercentage = function() return 1 end,
 	HasScrollableExtent = function() return false end,
 	IsEnabled = function(self) return self._enabled ~= false end,
@@ -71,9 +76,10 @@ local GETTERS = {
 	GetRegions = function(self) return unpack(self._regions or {}) end,
 	GetScale = function(self) return self._scale or 1 end,
 	GetCenter = function(self) Stub.geo = (Stub.geo or 0) + 1 return 100 + (Stub.geo % 7) * 40, 500 - Stub.geo * 3 end,
-	GetTop = function() return 300 end,
+	GetLeft = function(self) return self._left or 0 end,
+	GetTop = function(self) return self._top or 300 end,
 	GetBottom = function() return 280 end,
-	GetEffectiveScale = function() return 1 end,
+	GetEffectiveScale = function(self) return self._scale or 1 end,
 	GetDataProviderSize = function(self) return self._dp and #self._dp._items or 0 end,
 	FindElementData = function(self, i) return self._dp and self._dp._items[i] end,
 	FindElementDataIndex = function(self, ed) for i, e in ipairs(self._dp and self._dp._items or {}) do if e == ed then return i end end end,
@@ -112,6 +118,7 @@ local SETTERS = {
 	SetTextColor = function(self, r, g, b, a) self._textColor = { r, g, b, a or 1 } end,
 	SetAlpha = function(self, a) self._alpha = a end,
 	SetTexture = function(self, tex) self._texture = tex end,
+	SetTexCoord = function(self, ...) self._texCoord = { ... } end,
 	-- A font file the client can't load: SetFont answers false and sets nothing.
 	SetFont = function(self, path, size, flags)
 		if Stub.missingFonts and Stub.missingFonts[path] then return false end

@@ -739,13 +739,32 @@ test('activity labels and pending questions', () => {
   assert.equal(p.questions[0].opts[0].v, 'X');
 });
 
+test('formatted questions keep their answer values and leave command approvals literal', () => {
+  const projection = {
+    runtimeRequests: [{ id: 'req', kind: 'user_input', status: 'pending' }],
+    turnItems: [{
+      type: 'user_input_request', requestId: 'req',
+      questions: [{ id: 'q', question: 'Use **this** ![sample](sample.png)?', options: [{ label: 'Yes | no', value: 'yes|no' }] }],
+    }],
+  };
+  const p = pendingRequest(projection, { preview: () => ({ loading: true }) });
+  const [q] = p.questions;
+  assert.equal(q.b[1].image.alt, 'sample');
+  assert.equal(q.opts[0].l, 'Yes || no');
+  assert.equal(q.opts[0].v, 'yes|no');
+  projection.runtimeRequests[0] = { kind: 'command', nodeId: 'a', status: 'pending' };
+  projection.turnItems[0] = { type: 'command_execution', nodeId: 'a', input: 'echo "**literal**" | cat' };
+  assert.equal(pendingRequest(projection, {}).detail, 'echo "**literal**" || cat');
+});
+
 test('lua serializer escapes strings and keeps utf-8', needsLua, () => {
   const s = luaValue({ a: 'x"y\\z\n\u0001', b: ['é', 1.5, true], 'not ident': 1, end: 2 });
   const file = path.join(os.tmpdir(), `t3wow-ser-${process.pid}.lua`);
   fs.writeFileSync(file, Buffer.from(`local t = ${s}; io.write(t.a, "|", t.b[1], "|", t["not ident"], "|", t["end"])`, 'latin1'));
   const out = execFileSync('lua5.1', [file]);
   fs.rmSync(file);
-  assert.equal(out.toString('utf8'), 'x"y\\z\n\u0001|é|1|2');
+  // Lua's stdout is a text stream, so Windows expands a newline to CRLF.
+  assert.equal(out.toString('utf8').replace(/\r\n/g, '\n'), 'x"y\\z\n\u0001|é|1|2');
 });
 
 test('markdown formatting', () => {

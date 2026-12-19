@@ -32,6 +32,7 @@ local CELL = 3 -- physical pixels per strip square
 -- 34 pixels, and still where older bridges look for the strip.
 local INSET = 9
 local SIGNAL_POLL = 0.5
+local PAGE_POLL = 0.1 -- only for the first second after a page action
 -- While a slot that brought nothing new makes us wait, probe less often: a bell held open
 -- by our probes is one the bridge can't empty on Windows, which would hold up its next update.
 local WAITING_POLL = 2
@@ -350,6 +351,7 @@ function T:Send(verb, ...)
 	end
 	db.cmdId = (db.cmdId or 0) + 1
 	local cmd = { id = db.cmdId, verb = verb, args = { ... }, at = GetTime() }
+	if verb == "page" then self.pagePollUntil = cmd.at + 1 end
 	table.insert(self.queue, cmd)
 	self:Unstale()
 	self:Touch()
@@ -360,6 +362,8 @@ function T:Flags()
 	local s = ns.db.settings
 	local f = ""
 	if ns.windowOpen then f = f .. "o" end
+	local theme = ns.Theme and ns.Theme.Get()
+	if theme and theme.mode == "light" then f = f .. "l" end
 	if s.tracker then f = f .. "t" end
 	if ns.Gamepad and ns.Gamepad:IsActive() then f = f .. "g" end
 	if s.autoRead and ns.SpeechEngine and ns.SpeechEngine() == "system" then f = f .. "r" end
@@ -589,7 +593,10 @@ function T:OnUpdate(elapsed)
 		else
 			elapsedSinceSignal = elapsedSinceSignal + elapsed
 			local waiting = self.ringCooldownUntil and GetTime() < self.ringCooldownUntil
-			if elapsedSinceSignal >= (waiting and WAITING_POLL or SIGNAL_POLL) then
+			-- Keep the normal verification time, load gap and stale-bell
+			-- backoff. Only shorten the wait before listening for a reply.
+			local quick = ns.windowOpen and now < (self.pagePollUntil or 0)
+			if elapsedSinceSignal >= (waiting and WAITING_POLL or quick and PAGE_POLL or SIGNAL_POLL) then
 				elapsedSinceSignal = 0
 				-- Listen a few bells ahead, so one rung out of order can't strand us.
 				local sig = ns.db.sigNext or 1

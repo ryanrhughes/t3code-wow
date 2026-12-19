@@ -149,6 +149,18 @@ local function CreateRow(button)
 	button.created = true
 end
 
+local function RefreshAge(button, t)
+	local age
+	if (t.s == "working" or t.s == "waiting") and t.st then
+		age = ns.Duration(time() - t.st)
+	elseif t.s == "snoozed" then
+		age = ns.Until(t.w)
+	else
+		age = ns.Ago(t.u)
+	end
+	if button.Age:GetText() ~= age then button.Age:SetText(age) end
+end
+
 local function InitRow(button, ed)
 	if not button.created then CreateRow(button) end
 	local t = ed.thread
@@ -160,8 +172,8 @@ local function InitRow(button, ed)
 	-- The selected thread is bold, the kit's one change of weight; set the face
 	-- before measuring the title against the row.
 	if theme then button.Title:SetFontObject(selected and "T3ModernBodyBold" or "T3ModernBody") end
-	button.Title:SetText(t.title)
 	local rowW = button:GetWidth() or 0
+	button.layoutWidth = rowW
 	TrimTo(button.Title, t.title, rowW - 18 - 78)
 	if theme then
 		local ink = selected and theme.accent or ((t.s == "settled" or t.s == "snoozed") and theme.muted or theme.text)
@@ -179,13 +191,7 @@ local function InitRow(button, ed)
 	local sub = ns.Store:ProjectName(t.p)
 	if t.s == "working" or t.s == "input" or t.s == "waiting" then sub = t.l or sub end
 	TrimTo(button.Sub, sub, rowW - 18 - 64)
-	if (t.s == "working" or t.s == "waiting") and t.st then
-		button.Age:SetText(ns.Duration(time() - t.st))
-	elseif t.s == "snoozed" then
-		button.Age:SetText(ns.Until(t.w))
-	else
-		button.Age:SetText(ns.Ago(t.u))
-	end
+	RefreshAge(button, t)
 	button:SetScript("OnClick", function()
 		PlaySound(SOUNDKIT.IG_QUEST_LOG_OPEN or SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON)
 		ns.Main:SelectThread(t.id)
@@ -287,9 +293,13 @@ function L:Refresh(force)
 		tostring(s.collapsed.snoozed), tostring(s.collapsed.settled), tostring(ns.viewId), ns.Main.mode, self.query or "", tostring(s.subagentRows),
 	}, ":")
 	if key == self.key and not force then
-		-- Only timers changed: refresh the visible rows in place.
+		-- Timers tick every second. Only remeasure titles and subtitles
+		-- when a resize changed the space available to the row.
 		self.scrollBox:ForEachFrame(function(frame, ed)
-			if ed.thread then InitRow(frame, ed) end
+			if ed.thread then
+				if frame.layoutWidth == frame:GetWidth() then RefreshAge(frame, ed.thread)
+				else InitRow(frame, ed) end
+			end
 		end)
 		return
 	end

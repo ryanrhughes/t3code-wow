@@ -45,6 +45,10 @@ local function InsideBox(frame, box)
 	return t and b and bt and bb and t <= bt + 2 and b >= bb - 2
 end
 
+local function Selectable(ed)
+	return ed.kind == "option" or (ed.kind == "image" and ed.active)
+end
+
 function G:Candidates()
 	local main = ns.Main
 	local f = main.frame
@@ -86,7 +90,7 @@ function G:Candidates()
 		add(ns.Family.bar.Kids)
 		local tbox = ns.Transcript.scrollBox
 		tbox:ForEachFrame(function(frame, ed)
-			if ed.kind == "option" and InsideBox(frame, tbox) then add(frame, tbox, ed) end
+			if Selectable(ed) and InsideBox(frame, tbox) then add(frame, tbox, ed) end
 		end)
 		add(main.composer)
 		for _, key in ipairs(main.BAR_KEYS) do add(f.Bar[key]) end
@@ -150,6 +154,7 @@ local function RowKey(ed)
 	if ed.thread then return "t:" .. ed.thread.id end
 	if ed.header then return "h:" .. tostring(ed.key) end
 	if ed.kind == "option" then return "o:" .. tostring(ed.label) end
+	if ed.kind == "image" then return "i:" .. ed.key end
 	if ed.value ~= nil then return "d:" .. tostring(ed.value) end
 end
 
@@ -199,7 +204,7 @@ function G:Highlight(w)
 	self.selectedKey = w and KeyOfFrame(w) or nil
 	-- What X does depends on the row under the cursor, and the hint says it.
 	if ns.Main.frame and ns.Main.frame:IsShown() then ns.Main:ShowHint() end
-	if not w then
+	if not w or ns.Html.IsOpen() then
 		if pointer then pointer:Hide() glow:Hide() end
 		return
 	end
@@ -309,13 +314,14 @@ local function SelectInBox(box, index, align)
 	return true
 end
 
--- Indexes of the transcript's option rows (questions, approvals, quick replies).
-local function OptionIndexes()
+-- Include previews when moving through the conversation, but never land
+-- on one instead of a question, approval or plan awaiting a decision.
+local function OptionIndexes(includeImages)
 	local out = {}
 	local box = ns.Transcript.scrollBox
 	for i = 1, box:GetDataProviderSize() do
 		local ed = box:FindElementData(i)
-		if ed and ed.kind == "option" then table.insert(out, i) end
+		if ed and (ed.kind == "option" or (includeImages and Selectable(ed))) then table.insert(out, i) end
 	end
 	return out
 end
@@ -434,7 +440,7 @@ function G:ExplicitMove(cur, dirKey)
 			if top then table.insert(seq, { w = top, row = rows[1] }) end
 			if rows[2][1] then table.insert(seq, { w = rows[2][1], row = rows[2] }) end
 			if main.mode ~= "new" then
-				for _, i in ipairs(OptionIndexes()) do table.insert(seq, { index = i }) end
+				for _, i in ipairs(OptionIndexes(true)) do table.insert(seq, { index = i }) end
 			end
 			table.insert(seq, { w = main.composer })
 			local pos
@@ -515,7 +521,7 @@ function G:Move(dirKey)
 		local nextIndex = index and index + step
 		while nextIndex and nextIndex >= 1 and nextIndex <= size do
 			local ed = box:FindElementData(nextIndex)
-			if ed and (ed.thread or ed.header or ed.kind == "option") then break end
+			if ed and (ed.thread or ed.header or Selectable(ed)) then break end
 			nextIndex = nextIndex + step
 		end
 		local frame = nextIndex and nextIndex >= 1 and nextIndex <= size and box:FindFrame(box:FindElementData(nextIndex))
@@ -546,6 +552,10 @@ function G:Activate()
 	local w = cur.w
 	if w == ns.Main.composer then
 		if w:HasFocus() then ns.Main:Send() else w:SetFocus() end
+		return
+	end
+	if cur.ed and cur.ed.kind == "image" and cur.ed.image.html and cur.ed.image.n then
+		ns.Html.Open(cur.ed.image, true)
 		return
 	end
 	if w.Click then
@@ -602,6 +612,14 @@ function G:OnButtonDown(key)
 	end
 	if PASS_THROUGH[key] then return true end
 	ns.Interacted()
+	if ns.Html.IsOpen() then
+		ns.Html.Button(key)
+		return false
+	end
+	if ns.Markdown.IsOpen() then
+		if key == "PAD1" or key == "PAD2" then ns.Markdown.Close() end
+		return false
+	end
 	local main = ns.Main
 	if DIRS[key] then
 		if main.composer:HasFocus() then main.composer:ClearFocus() end
@@ -645,7 +663,20 @@ function G:OnButtonUp(key)
 	return false
 end
 
+ns:On("HtmlVisibility", function(open)
+	G.repeatKey, G.stickDir, G.scrollY = nil, nil, 0
+	if G.capturing then
+		if open then pointer:Hide() glow:Hide()
+		elseif G:Validate() then G:Highlight(G.selected)
+		else G:SelectDefault() end
+	end
+end)
+
 function G:OnStick(stick, x, y)
+	if ns.Markdown.IsOpen() and not ns.Html.IsOpen() then
+		self.stickDir, self.scrollY = nil, 0
+		return false
+	end
 	if math.abs(x) > 0.3 or math.abs(y) > 0.3 then ns.Interacted() end
 	if LEFT_STICKS[stick] then
 		local dir
@@ -656,11 +687,11 @@ function G:OnStick(stick, x, y)
 		if dir ~= self.stickDir then
 			self.stickDir = dir
 			if dir then
-				self:Move(dir)
+				if ns.Html.IsOpen() then ns.Html.Button(dir) else self:Move(dir) end
 				self.stickAt = GetTime() + REPEAT_FIRST
 			end
 		end
-	elseif RIGHT_STICKS[stick] then
+	elseif RIGHT_STICKS[stick] and not ns.Html.IsOpen() then
 		self.scrollY = math.abs(y) > 0.25 and y or 0
 	end
 	return false
@@ -669,6 +700,7 @@ end
 local ticker = CreateFrame("Frame")
 ticker:SetScript("OnUpdate", function(_, elapsed)
 	if not G.capturing then return end
+	if ns.Markdown.IsOpen() then return end
 	local now = GetTime()
 	if G.repeatKey and G.repeatAt and now >= G.repeatAt then
 		G:Move(G.repeatKey)

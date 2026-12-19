@@ -189,6 +189,20 @@ export class Fleet extends EventEmitter {
     return env.client.threadProjection(id);
   }
 
+  threadHistory(key, cursor) {
+    const { env, id } = this.split(key);
+    return env.client.threadHistory(id, cursor);
+  }
+
+  imageAsset(key, { attachmentId, file, itemId, index, html }) {
+    const { env, id } = this.split(key);
+    if (html) return env.client.imageAsset({ _tag: 'attachment', attachmentId, fileName: 'Page.html', mimeType: 'text/html', disposition: 'inline' });
+    if (itemId) return env.client.imageAsset({ _tag: 'tool-output-image', threadId: id, itemId, index });
+    return env.client.imageAsset(attachmentId
+      ? { _tag: 'attachment', attachmentId }
+      : { _tag: 'media-file', threadId: id, path: file });
+  }
+
   sendMessage(key, text, mode, attachments) {
     const { env, id } = this.split(key);
     return env.client.sendMessage(id, text, mode, attachments);

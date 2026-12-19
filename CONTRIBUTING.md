@@ -54,6 +54,10 @@ On Windows, `npm test` skips the tests that need `lua5.1` when it isn't installe
 
 `tools/wowstub.lua` stands in for the WoW API. Its widget methods come from the client's own API documentation, so calling a method that doesn't exist fails in tests the way it would in game.
 
+For a live image check, use a thread in this checkout with `![Color check](tools/texture-check.png)` in a message. The picture should show three round white circles on red, green and blue, with no empty strip along the bottom or right. Enlarge it, close it, resize the window and scroll away and back. Check the same conversation in the classic and modern designs. A table should retain its column alignment or switch to labeled rows at a narrow width.
+
+For HTML, open a thread with a published T3 page containing a toggle and enough content to scroll. Click the toggle inline, enlarge the page and check that the new state remains visible. Page down, page up, reset and close. Repeat with a controller. The bridge suite also exercises real CSS, scripts, clicks and scrolling when it finds T3's Chrome Headless Shell.
+
 Before changing how the addon and bridge talk, read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [AGENTS.md](AGENTS.md): several things that look like workarounds are deliberate, measured limits of the game client.
 
 ## Style

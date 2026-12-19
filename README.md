@@ -13,6 +13,7 @@ Watch and run your [T3 Code](https://t3.codes) agent threads without leaving the
 - **Full controller support**: the D-pad moves between controls, A selects, B goes back, LB/RB switch tabs, X reads aloud and holding Y dictates. Hold both triggers and press Back to open it from anywhere.
 - **Voice**: dictate replies with Omarchy's dictation, and have replies read aloud by your desktop voice (on macOS, the system voice) or the game's.
 - **Screenshots**: attach what's on your screen to a message so the agent can see your game.
+- **Read Markdown, view pictures and use HTML pages** in the conversation. Copy links and code, enlarge a preview or try a chart's controls.
 - **Every machine**: threads from your other computers via T3 Connect, all in one list.
 - **Usage**: your providers' plans and limits, the same as Omarchy's Agents panel shows.
 - A minimap button and a game-menu entry, for opening it without a keyboard.
@@ -115,6 +116,18 @@ This removes the addon and its update folders, its settings in the game, the bri
 - `/t3 new` starts a thread, `/t3 usage` opens the usage tab, `/t3 settings` the settings.
 - `/t3 unlock` lets you drag the tracker section somewhere else; Settings → Reset tracker puts it back under your quests.
 - To see threads from another machine on your tailnet, run `t3code-wow env add <host>`. It finds the machine's T3 Code over Tailscale (served over HTTPS, or on T3 Code's own port 3773) and creates a session for the bridge over SSH. The machine can run the desktop app or a headless `t3 serve`.
+
+### Reading a conversation
+
+Messages, questions and plans show headings, emphasis, strikethrough, inline and fenced code, quotes, nested lists, task lists, rules, links and tables. A wide table switches to labeled rows in a narrow window. Click an internal link or footnote to jump within the message. Click an external link, inline code or a code block's **Copy** button to select the text, then press Ctrl+C (Command+C on Mac). Task lists are read-only.
+
+Image attachments, embedded raster images and pictures in the local thread's project or worktree appear inline. Click a picture to enlarge it and click again to return. On a controller, use the D-pad to reach a picture, A to expand and B to return. For tool results, select **Load from T3 Code** to see the picture. A picture from a public HTTPS site shows **Load from** and the host first. Only selecting it contacts that site. The site will see a request from your computer.
+
+Pages published with T3 Code's `html_render` appear where the agent shared them. Click buttons and chart controls in the conversation. Right-click the page or select **Enlarge** to use the mouse wheel, **Page up**, **Page down** and **Reset**. Click outside the page or press Esc to return. On a controller, press A to enlarge the page, use the D-pad to choose a control and press A to click. LB and RB scroll, X resets and B returns.
+
+The bridge uses the Chrome Headless Shell installed by T3 Code. It renders self-contained pages offline and sends a still picture after each interaction. Allow a moment for the picture to update. The three most recent pages load automatically. Choose **Load from T3 Code** for older ones. The page can reset after two minutes of inactivity, switching threads or closing the window. Use T3 Code itself for continuous animation, typing, dragging or opening websites.
+
+For best results use PNG or JPEG. Other formats depend on the system's image decoders. Pictures are still previews up to 1,024 pixels on the long side. The bridge limits each source to 12 MiB and each raster image to 24 megapixels. It shows up to 12 previews in the current transcript. Pictures and distinct HTML frames share 128 texture names per game session. If they run out, restart the game. If a preview is unavailable, its caption stays in the conversation.
 
 ## Commands
 
