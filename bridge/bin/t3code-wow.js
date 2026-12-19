@@ -10,6 +10,7 @@ import { Bridge, STATE_DIR, VERSION } from '../src/bridge.js';
 import { CONFIG_DIR, mintToken, readToken, tokenClaims, findT3Cli, t3Command } from '../src/auth.js';
 import { findWowInstalls, addonsDir as addonsDirOf, findWowProcess, flavorOf, hasClient, FLAVORS } from '../src/wow.js';
 import { SlotBank, ADDON, CTL_LONG } from '../src/slots.js';
+import { prepareImages } from '../src/images.js';
 import { StripCapture, SCREEN_PERMISSION_HELP } from '../src/capture.js';
 import { decodeImage } from '../src/codec.js';
 import { identify, discoverTailscale, mintRemote, revokeRemote, saveToken, readTokenData, tokenFile } from '../src/envs.js';
@@ -240,6 +241,7 @@ async function cmdInstall(args) {
   const had = bank.installedSlotCount();
   const bellsMissing = !fs.existsSync(bank.sigFile(CTL_LONG));
   const { made, pruned } = bank.install();
+  prepareImages(addonsDir);
   if (had > slots) bank.removeSlots(slots);
   console.log(`${C.g('✓')} ${slots} live-update slots ready ${C.d(`(${made} files written${pruned ? `, ${pruned} unused signal files removed` : ''})`)}`);
 

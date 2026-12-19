@@ -112,16 +112,23 @@ C  id  verb  args…                      (one per queued command)
 - The addon queues a command only if it would still fit beside the hello after the hello grows: another thread opened (a subagent's id is about 125 characters) and every hash filled in. A command that didn't fit would never go, and would hold up the commands behind it.
 - `flags`:
   - `o`: window open
+  - `l`: light appearance for HTML pages
   - `t`: tracker on
   - `g`: gamepad UI
   - `r`: read finished replies with the desktop voice
   - `s`: sound signals unavailable
 - Verbs:
   - `send`, `new`, `stop`
+  - `history threadId action [value …]` moves the open view to `older` or `newer` messages using a boundary key, runs a literal `find`, steps through matching messages with `prev` and `next`, follows a quote with `jump`, or returns to `latest`
+  - `inspect threadId key text|raw` reads a whole message for Markdown copying or editing. `recall threadId older|newer [key]` reads a previous prompt without changing the transcript
+  - `cite threadId key revision from to length` remembers a selected passage. `side` takes the same arguments and opens a side chat without sending a message
+  - `reply threadId text mode (token from to comment)…` sends a message with up to eight selected passages
   - `model` (`threadId instanceId model [effort]`). `new` takes the same `instanceId model [effort]` after its text; without a model T3 Code's own default applies, and an empty `instanceId model` with an `effort` sets only the reasoning level on that default. `effort` is a level id from the model's list (`low`, `high`, …); without it the thread keeps the options last used with that model. `new` ends with an optional `worktree` (`1`): the thread starts in its own git worktree, a branch of its own based on the project's current checkout, named by T3 Code
   - `settle`, `unsettle`, `archive`, `read`
   - `approve`, `answer`
   - `speak`, `say`, `hush`, `dictate`
+  - `image threadId key` loads a preview offered in the current view
+  - `page threadId key texture action [x y]` sends a click in page pixels, a page step (`prev` or `next`) or `reset`
   - `ping`
 
 The strip is drawn only while something is unacknowledged. "Something" means a status
@@ -220,6 +227,44 @@ When few slots remain, intervals stretch 2–4×. When they run out, the addon o
 
 Until it hears a hello, the bridge doesn't know where the addon is, so `t3code-wow status` says the number of updates left isn't known until it does. Those updates go at the pace for a closed window. An addon still in step with the last bridge loads them as before. One that reloaded where its strip can't be read starts again at slot 1, where nothing new is waiting after the first three: it loads a slot for each of these updates, the same as following them would cost, and none for a bell that stays rung (see the false alarms above).
 
+## Conversation layout and image delivery
+
+`markdown.js` parses blocks and inline runs before any WoW escapes are added. `format.js` keeps a message's `t` for older addons and read-aloud, and adds `b` when the window needs layout information. The equivalent plan fields are `plan` and `planBlocks`. Each run carries escaped text, optional styles and an optional copy target. The addon creates its own buttons over links. Text from a message cannot select a game hyperlink handler or a texture path. The same visible messages supply the bridge's speech indices, including messages with only an image.
+
+`UI/Markdown.lua` measures the actual fonts and column widths at the current window size. The ScrollBox keeps a single message header with the speaker and recycles separate text and image rows. `UI/Preview.lua` handles expanding pictures and selecting text to copy. Image details belong to the existing view hash. The bridge publishes the text without waiting for image work, then marks the view dirty as previews finish. Updates follow the usual slot pacing.
+
+The bridge reuses unchanged Markdown from the last snapshot and resolves pictures afresh. The addon caches measured blocks by style, width and content. It resolves heading jumps separately for each message. When row heights and control identities stay the same, `UI/Transcript.lua` updates the affected rows in place. An HTML click changes just the action label until the bridge has a new picture.
+
+### Message actions and history
+
+The bridge derives a stable key from the machine-qualified thread id and the source message id. A proposed plan uses its timeline item id, as in the desktop client. The message number can change as T3's window moves, so new controls use the key. Only text in the open view is offered for inspection. The bridge sends a separate `reader` field on demand until the game acknowledges its delivery. Opening a selection leaves the transcript hash alone.
+
+`UI/Selection.lua` uses the same FontString hit testing and span rectangles as the game's scrolling messages. It maps the labels of the selected message back to consecutive byte ranges on mouse down. Decorative controls stay out of the selection. A small action bar appears on release and a native EditBox holds the highlighted text for the player's copy shortcut. Selecting and copying ordinary text take no slot.
+
+`UI/Actions.lua` attaches the selection immediately and uses the command id as its reference. The bridge keeps up to 64 quote sources in memory. `format.js` checks the displayed UTF-8 range against the rendered revision, recovering the original characters behind substituted glyphs, expanded tabs and doubled pipes. `citations.js` converts to the desktop's whitespace-normalized UTF-16 positions with surrounding context. Quotes travel to T3 Code as native `t3-citation` links with optional comments. Incoming quote text stays literal. A source link can navigate to its own thread or a known thread on the same machine.
+
+The player can also ask about a passage in a side chat. `thread.fork` creates a side chat from the parent's latest stable state on the same machine. Only that child and the source thread can use the selected source token. The addon attaches it to the child's draft and waits for Send. `UI/Family.lua` separates side chats from the other children in the family snapshot and keeps their tabs available while switching views. Reopening a tab selects the existing thread. Prompt recall and editing a copy change only the local draft.
+
+`history.js` freezes the recent end of the timeline during browsing, follows the server's history cursor when necessary and deduplicates overlapping pages. Search is case-insensitive and runs on Enter, never on each keystroke. The game receives at most 40 messages per page under the usual size budget. The live projection keeps updating separately, so Latest can resume following it immediately. A new UI session or a change of thread discards the browsing position. Command results can arrive out of order while a history request is in flight.
+
+### Image delivery
+
+`image-source.js` uses `assets.createUrl` on the thread's own T3 connection for attachments. The bridge fetches only a signed path at that server's origin. Local files must resolve inside the selected project or worktree, even after following symlinks. A remote file needs access on the owning T3 connection. No additional scopes are requested. A public HTTPS image requires the authenticated `image` command with the current thread and an opaque key the bridge recognizes in its current view. The bridge checks the resolved IPv4 address, connects to that address directly, and sends no credentials or follow-up requests to redirects.
+
+`image-codec.js` limits input bytes and pixel counts, then converts a still frame to a 32-bit TGA. Windows uses Windows Imaging Component in the existing helper and macOS uses `sips`. Linux reads non-interlaced PNGs directly. For other formats it tries installed system decoders, including `djpeg` for JPEG and `dwebp` for WebP. The dimensions in a snapshot let the addon crop the transparent padding on a power-of-two texture. The bridge keeps the source bytes and signed download URLs out of the image record.
+
+Pictures in visible tool results use T3's `tool-output-image` resource. Only the title and an opaque key go to the game before the player chooses to load the picture. Tool output is never treated as a message to run. Questions use the same block renderer as messages, with the original option values kept for answers. Command approvals stay literal.
+
+Published HTML comes from the `htmlRender` reference in a completed `html_render` tool result. T3 retains that reference even when the projection marks the output omitted. Draft previews and HTML in messages do not run. The bridge requests a signed `text/html` attachment on the thread's T3 connection. `html-render.js` runs T3's Chrome Headless Shell in a temporary profile over private pipes. A synthetic document receives the attachment with a sandbox policy allowing inline styles and scripts. Network requests, popups, downloads and file selection are blocked. No HTML, script, attachment id or signed URL goes into the slot.
+
+T3 can send a shorter activity history than message history. For the open conversation, the bridge uses the history cursor to find older pictures and pages belonging to the visible messages. It keeps only recent references and message positions as new activity arrives. If history is unavailable, the current reply still appears.
+
+`UI/Html.lua` scales the page texture and maps clicks back to original pixels. Controller selection uses the centers of up to 24 visible controls. The bridge checks the selected thread, open window, page key, texture number, action and coordinates. It takes one screenshot per action and freezes the page between captures. The view records the completed command id even when the picture was unchanged. Acknowledging the strip alone does not finish the interaction. At most three browser sessions are kept, with a two-minute idle timeout. Closing the window, changing the selected thread or leaving the game releases the sessions. A page that loses its previous interactive state resets before it accepts another click.
+
+For a quick page action, the bridge allows up to 200 ms for the picture to go out with its acknowledgement. New strip input and other pending results can still go immediately. For the first second after an action the addon listens for a reply more often, keeping the same sound verification delay, minimum load gap and stale-bell backoff.
+
+The installer creates 128 empty names inside `T3Code/Media/Previews`. `images.js` replaces an unused file atomically before publishing its number. The bridge records content hashes and dimensions in its state to reuse identical images and never assign a different picture to a name the game might have cached. A UI reload keeps the same names. The bridge clears the generated files when it observes the game exit and when a new client starts. The slot manifests, bells and encrypted strip format are unchanged.
+
 ## T3 Code side
 
 `t3.js` uses the same API as T3's own clients:
@@ -232,7 +277,7 @@ Until it hears a hello, the bridge doesn't know where the addon is, so `t3code-w
   `subscribeServerConfig` (providers and usage limits).
 - **Thread detail:** `GET /api/orchestration/threads/:id/bounded`, fetched for the
   viewed thread and for active threads so the tracker can say what they're doing.
-- **Writes:** `orchestration.dispatchCommand` with `message.dispatch`, `run.interrupt`,
+- **Writes:** `orchestration.dispatchCommand` with `message.dispatch`, `thread.fork`, `run.interrupt`,
   `runtime-request.respond`, `thread.settle`, `thread.unsettle` and `thread.visit`;
   plus `orchestration.launchThread`.
 

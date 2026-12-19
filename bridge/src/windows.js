@@ -50,12 +50,12 @@ const HELPER_SRC = fileURLToPath(new URL('./windows-helper.cs', import.meta.url)
 
 // A command string, not a script file, so the execution policy doesn't apply. The
 // path travels in the environment, so no path needs quoting in PowerShell's syntax.
-const BOOT = "$ErrorActionPreference = 'Stop'; Add-Type -LiteralPath $env:T3WOW_HELPER_SRC -ReferencedAssemblies System.Drawing,System.Web.Extensions; [T3CodeWow.Helper]::Run()";
+const BOOT = "$ErrorActionPreference = 'Stop'; Add-Type -LiteralPath $env:T3WOW_HELPER_SRC -ReferencedAssemblies System.Drawing,System.Web.Extensions,PresentationCore,WindowsBase,System.Xaml; [T3CodeWow.Helper]::Run()";
 
 const READY_TIMEOUT_MS = 15000; // compiling takes 0.3 to 1.3 s here; a cold disk or a virus scan can take longer
 const WINDOW_CACHE_MS = 2000;
 const RESTART_AFTER_MS = [1000, 2000, 5000, 15000, 30000];
-const TIME_LIMIT_MS = { procs: 3000, windows: 4000, grab: 4000, shot: 8000 };
+const TIME_LIMIT_MS = { procs: 3000, windows: 4000, grab: 4000, shot: 8000, preview: 5000 };
 
 /**
  * @param {number} [parentPid]  The helper exits when this process is gone.
@@ -229,6 +229,12 @@ export class Desktop {
     const { head, data } = await this.#request('shot', { hwnd, quality: 85 });
     if (head.state !== 'ok') throw new Error(NO_SHOT[head.state]);
     return { data, mime: 'image/jpeg' };
+  }
+
+  // Decode the first frame of a local image into a small BGRA bitmap.
+  async preview(file, size) {
+    const { head, data } = await this.#request('preview', { file, size });
+    return { width: head.width, height: head.height, data };
   }
 
   /** Ask the helper to exit now. Only tests need this; see the class comment. */

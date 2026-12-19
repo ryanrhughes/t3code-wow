@@ -24,13 +24,19 @@ import { snoozeChoices, snoozedUntil, parseCustomSnooze, describeWhen } from './
 import { Voice } from './voice.js';
 import { OmarchyUsage, mergeUsage } from './usage.js';
 import { findWowProcess, processKey, flavorOf, FLAVORS } from './wow.js';
-import { markdownToWow, markdownToSpeech, firstLine, escapeWow } from './format.js';
+import { formatMessage, imageAttachments, markdownToSpeech, firstLine, escapeWow } from './format.js';
+import { Images, clearImages } from './images.js';
+import { readImage } from './image-source.js';
+import { htmlReference } from './html-render.js';
+import { Selections, messageKey, readCitations } from './citations.js';
+import { History, historicalMessages, isPrompt } from './history.js';
 import { loadOrCreateKey, deriveKeys, open as openSealed, ENCRYPTED_VERSION } from './strip-crypto.js';
 
 export const VERSION = '0.7.0';
 export const STATE_DIR = path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), '.local/state'), 't3code-wow');
 
 const sec = (iso) => (iso ? Math.floor(Date.parse(iso) / 1000) : undefined);
+const VIEW_MESSAGES = 40;
 
 // A short, stable hash of one part of a snapshot. The addon reports the ones it holds
 // in its hello, and a publish leaves out a part whose hash hasn't changed since.
@@ -85,12 +91,16 @@ export function activityLabel(projection) {
   }
 }
 
-function lastAssistantText(projection) {
-  const msgs = (projection?.messages || []).filter((m) => m.role === 'assistant' && m.text);
-  return msgs.at(-1)?.text || null;
+function spokenMessage(m) {
+  return m.text?.trim() ? m.text : imageAttachments(m).map((a) => a.name || 'Image').join(', ');
 }
 
-export function pendingRequest(projection) {
+function lastAssistantText(projection) {
+  const last = projection?.messages?.findLast((m) => m.role === 'assistant' && (m.text?.trim() || imageAttachments(m).length));
+  return last ? spokenMessage(last) : null;
+}
+
+export function pendingRequest(projection, images) {
   const req = (projection?.runtimeRequests || []).find((r) => r.status === 'pending');
   if (!req) return null;
   const items = projection.turnItems || [];
@@ -99,14 +109,20 @@ export function pendingRequest(projection) {
     return {
       id: req.id,
       kind: 'question',
-      questions: (item?.questions || []).map((q) => ({
-        id: q.id,
-        h: escapeWow(q.header),
-        q: escapeWow(q.question),
-        multi: q.multiSelect || undefined,
-        custom: q.allowCustomAnswer || undefined,
-        opts: (q.options || []).map((o) => ({ l: escapeWow(o.label), d: escapeWow(o.description), v: o.value ?? o.label })),
-      })),
+      questions: (item?.questions || []).map((q) => {
+        // Only the open window needs layout. The tracker and desktop
+        // announcements read the question itself. Answers stay verbatim.
+        const body = images && formatted({ text: q.question }, images, 12000);
+        return {
+          id: q.id,
+          h: escapeWow(q.header),
+          q: body?.t ?? escapeWow(q.question),
+          b: body?.b,
+          multi: q.multiSelect || undefined,
+          custom: q.allowCustomAnswer || undefined,
+          opts: (q.options || []).map((o) => ({ l: escapeWow(o.label), d: escapeWow(o.description), v: o.value ?? o.label })),
+        };
+      }),
     };
   }
   const item = [...items].reverse().find((i) => i.nodeId === req.nodeId && i.type !== 'reasoning');
@@ -183,6 +199,124 @@ function isT3Notice(m) {
   return m.role === 'user' && (m.notification !== undefined || m.delegatedCompletion !== undefined);
 }
 
+// Keep only message anchors and the references the window can use. Even
+// when T3 omits a tool's large output, a published HTML reference survives.
+function mediaEntries(p, rows) {
+  const entries = [];
+  for (const { item, sourceThreadId } of rows) {
+    if (!item || (sourceThreadId && p.thread?.id && sourceThreadId !== p.thread.id)) continue;
+    if (item.messageId) entries.push({ messageId: item.messageId });
+    if (item.type !== 'dynamic_tool' || !item.id) continue;
+    const page = htmlReference(item);
+    if (page) {
+      entries.push({ ...page, role: 'html', createdAt: item.startedAt });
+    } else if (!item.outputOmitted && !item.viewedImagePath && !/html_preview$/i.test(item.toolName)) {
+      const parts = [].concat(item.output?.content ?? item.output ?? []);
+      const images = parts.filter((part) => part?.type === 'image' && /^image\//i.test(part.mimeType || part.source?.media_type)).slice(0, 8);
+      if (images.length) entries.push({ role: 'tool', itemId: item.id, title: item.title || item.toolName || 'Tool output', count: images.length, createdAt: item.startedAt });
+    }
+  }
+  return entries;
+}
+
+// The bounded endpoint can drop a page from its activity window while
+// the messages around it are still visible. On opening a long thread,
+// recover those references in the background. On later snapshots fold
+// just the rows that rolled out of the window into the compact history.
+async function olderMedia(p, previous, load) {
+  const rows = p.visibleTurnItems;
+  const first = p.messages?.slice(-VIEW_MESSAGES).find((m) => m.id && !isT3Notice(m));
+  if (!p.historyCursor || !rows?.length || !first || rows.some((r) => r.item?.messageId === first.id)) return false;
+  const start = rows[0].item?.id;
+  const overlap = start && previous?.visibleTurnItems
+    ? previous.visibleTurnItems.findIndex((r) => r.item?.id === start && r.sourceThreadId === rows[0].sourceThreadId) : -1;
+  const fromFirst = (e) => e.messageId === first.id;
+  if (overlap >= 0) {
+    const older = [...(previous.olderMedia || []), ...mediaEntries(p, previous.visibleTurnItems.slice(0, overlap))];
+    const at = older.findIndex(fromFirst);
+    if (at >= 0 || previous.historyAnchor === first.id) {
+      // Each displayed card needs at most one preceding message anchor.
+      p.olderMedia = older.slice(Math.max(at, 0, older.length - 2 * VIEW_MESSAGES));
+      p.historyAnchor = first.id;
+      return false;
+    }
+  }
+  if (previous?.historyRetry > Date.now()) {
+    p.historyRetry = previous.historyRetry;
+    return false;
+  }
+  try {
+    let cursor = p.historyCursor;
+    let older = [];
+    for (let i = 0; i < 3 && cursor; i++) {
+      const history = await load(cursor);
+      older = [...mediaEntries(p, history.items), ...older];
+      if (older.some(fromFirst) || !history.hasMoreHistory || cursor === history.nextCursor) break;
+      cursor = history.nextCursor;
+    }
+    const at = older.findIndex(fromFirst);
+    p.olderMedia = (at >= 0 ? older.slice(at) : older.filter((e) => e.createdAt >= first.createdAt)).slice(-2 * VIEW_MESSAGES);
+    p.historyAnchor = first.id;
+    return p.olderMedia.some((e) => e.role);
+  } catch {
+    // History is optional on older servers. Keep the live reply available.
+    p.historyRetry = Date.now() + 60000;
+    return false;
+  }
+}
+
+// The speaker's message number must count exactly what the window counts,
+// including an attachment without a caption and excluding T3's notices.
+function visibleMessages(p) {
+  const messages = (p?.messages || []).filter((m) => (m.role === 'user' || m.role === 'assistant') && !isT3Notice(m)
+    && (m.text?.trim() || imageAttachments(m).length));
+  const byId = new Map(messages.map((m) => [m.id, m]));
+  const after = new Map();
+  let previous;
+  const rendered = new Set();
+  const recent = p?.visibleTurnItems ?? (p?.turnItems || []).map((item) => ({ item }));
+  for (const entry of [...(p?.olderMedia || []), ...mediaEntries(p, recent)]) {
+    if (entry.messageId) {
+      if (byId.has(entry.messageId)) previous = byId.get(entry.messageId);
+      continue;
+    }
+    const id = entry.attachmentId || entry.itemId;
+    if (rendered.has(id)) continue;
+    rendered.add(id);
+    const group = after.get(previous) || [];
+    group.push(entry);
+    after.set(previous, group);
+  }
+  if (!after.size) return messages;
+  const out = after.get(undefined) || [];
+  for (const m of messages) out.push(m, ...(after.get(m) || []));
+  return out;
+}
+
+// Defer resolving image references until the message fits in the snapshot.
+// Neither a location nor the encoded image itself belongs in a slot.
+function formatted(message, images, budget) {
+  const requests = [];
+  const preview = (request) => ({ ref: requests.push(request) });
+  let limit = 12000;
+  let body, size;
+  do {
+    requests.length = 0;
+    body = formatMessage(message, { maxChars: limit, preview });
+    size = Buffer.byteLength(JSON.stringify(body)) + requests.length * 120;
+    if (size <= 60000) break;
+    limit = Math.floor(limit / 2);
+  } while (limit >= 750);
+  if (size > budget) return;
+  for (const block of body.b || []) {
+    if (!block.image) continue;
+    const request = requests[block.image.ref - 1];
+    delete block.image.ref;
+    if (images) Object.assign(block.image, images.preview(request));
+  }
+  return { ...body, size, limit, revision: message.id && fingerprint(body.t) };
+}
+
 // Follow-ups the player sent that wait behind the run going on. T3 Code queues
 // its own messages the same way, and those are not the player's to count.
 function queuedFollowUps(p) {
@@ -191,8 +325,13 @@ function queuedFollowUps(p) {
 }
 
 export function proposedPlan(projection) {
-  const plan = [...(projection?.turnItems || [])].reverse().find((i) => i.type === 'proposed_plan' && i.markdown);
-  return plan ? plan.markdown : null;
+  const plan = planMessage(projection);
+  return plan ? plan.text : null;
+}
+
+function planMessage(p) {
+  const item = p?.turnItems?.findLast((i) => i.type === 'proposed_plan' && i.markdown);
+  if (item) return { id: item.id, role: 'plan', text: item.markdown, createdAt: item.startedAt };
 }
 
 function threadRow(t, s, proj, kids = 0) {
@@ -393,6 +532,7 @@ export class Bridge {
       this.log(`couldn't prepare the update bells: ${err.message}`);
     }
     const v = this.voice.describe();
+    this.voiceInfo = v;
     this.log(`speech: ${v.tts || 'none'}; dictation: ${v.dictation || 'none'}; capture: ${this.capture.resolveBackend()}`);
     this.t3.on('state', (s, e) => {
       this.log(`T3: ${s}${e ? ` (${e})` : ''}`);
@@ -425,6 +565,7 @@ export class Bridge {
     clearInterval(this.usageTimer);
     clearTimeout(this.publishTimer);
     clearTimeout(this.wakeTimer);
+    this.images?.select(null, false);
     this.t3.stop();
     this.voice.hush();
     this.saveStateNow();
@@ -449,6 +590,10 @@ export class Bridge {
       // reusable. Reset them and start counting again.
       this.log(`WoW client started (pid ${proc.pid}); resetting live-update signals`);
       if (!this.bank.resetSignals()) return;
+      this.images?.select(null, false);
+      this.images = null;
+      clearImages(this.addonsDir);
+      this.persist.images = [];
       this.persist.processKey = key;
       this.persist.sigCounter = 1;
       this.persist.raised = [];
@@ -458,6 +603,11 @@ export class Bridge {
       this.publishNow('client start');
     } else if (!proc && was) {
       this.log('WoW client exited');
+      this.images?.select(null, false);
+      this.images = null;
+      clearImages(this.addonsDir);
+      this.persist.images = [];
+      this.saveState();
       this.client = null;
     }
   }
@@ -529,10 +679,20 @@ export class Bridge {
       if (hello.sig > this.persist.sigCounter) this.persist.sigCounter = hello.sig;
     }
     c.encrypted = sealed;
+    if (!sealed || c.view !== hello.view) {
+      c.history = c.reader = c.offered = c.navigation = c.recall = null;
+    }
+    if (c.reader && hello.gen >= c.readerGen) c.reader = null;
+    if (!sealed || c.view !== hello.view || !hello.flags.includes('o') || c.flags.includes('l') !== hello.flags.includes('l')) {
+      this.images?.closePages();
+    }
     if (c.flags !== hello.flags) {
       const wasQuiet = c.flags.includes('q');
       const opened = !c.flags.includes('o') && hello.flags.includes('o');
       c.flags = hello.flags;
+      if (opened && sealed && c.view && c.view === hello.view && this.views.get(c.view)?.projection?.historyCursor) {
+        this.refreshView(c.view, true);
+      }
       // A reading that ended while the window was closed: its speaker is still red.
       this.markDirty(opened && this.sentSpeaking && !this.voice.speaking ? 'important' : 'minor');
       // Out of combat / a quiet instance: read the held announcement now.
@@ -589,19 +749,116 @@ export class Bridge {
   // ---------------------------------------------------------------------------
   // Commands from the game
 
+  historyFor(c, anchor) {
+    const thread = c.view;
+    const p = this.views.get(thread)?.projection;
+    if (!p) throw new Error('Wait for the thread to load.');
+    if (c.history && !c.history.page && anchor && !c.history.keys.has(anchor)) c.history = null;
+    if (!c.history) {
+      const items = visibleMessages(p);
+      const plan = planMessage(p);
+      if (plan?.id) items.push(plan);
+      const id = this.t3.split(thread).id;
+      c.history = new History(thread, items, p.historyCursor, async (cursor) => {
+        const page = await this.t3.threadHistory(thread, cursor);
+        const messages = historicalMessages(page.items, id, (row) => mediaEntries({ thread: { id } }, [row]).find((e) => e.role));
+        return { messages, nextCursor: page.hasMoreHistory ? page.nextCursor : null };
+      });
+    }
+    return c.history;
+  }
+
+  async conversationCommand(cmd) {
+    const [thread, action, arg] = cmd.args;
+    const c = this.client;
+    if (!c?.encrypted || c.view !== thread || !c.flags.includes('o')) throw new Error('Open the conversation first.');
+    const current = () => this.client === c && c.view === thread && c.encrypted && c.flags.includes('o');
+    const sources = c.selections ??= new Selections();
+    if (cmd.verb === 'cite' || cmd.verb === 'side') {
+      const offered = c.offered?.get(action);
+      let source;
+      if (cmd.verb === 'cite' || arg) {
+        if (!offered || offered.revision !== arg || messageKey(thread, offered.message) !== action) {
+          throw new Error('That reply changed. Select the passage again.');
+        }
+        source = sources.pin(this.t3, thread, offered.message, 'q' + cmd.id, offered.limit, ...cmd.args.slice(3));
+        if (cmd.verb === 'cite') return;
+      } else {
+        source = sources.get(thread, action);
+      }
+      if (source.thread !== thread) throw new Error('Open the original reply first.');
+      const child = await this.t3.forkSideChat(thread);
+      source.targets.add(child);
+      return child;
+    }
+    if (cmd.verb === 'history') {
+      c.navigation = cmd;
+      if (action === 'latest') {
+        c.history = null;
+        return;
+      }
+      const history = this.historyFor(c, action === 'older' ? arg : null);
+      const valid = () => current() && c.navigation === cmd && c.history === history;
+      try {
+        const page = await history.navigate(action, arg, valid, (m) => sources.locate(thread, m, ...cmd.args.slice(3)));
+        if (valid()) history.page = { ...page, cmd: cmd.id };
+      } catch (error) {
+        if (valid()) throw error;
+      }
+      return;
+    }
+    c.recall = cmd;
+    const editable = (m) => {
+      const parsed = m.role === 'user' && readCitations(m.text, this.t3, thread);
+      return parsed ? { ...m, text: parsed.prompt } : m;
+    };
+    let m;
+    if (cmd.verb === 'recall') {
+      if (!arg && !c.history?.page) c.history = null;
+      const history = this.historyFor(c);
+      const valid = () => current() && c.recall === cmd && c.history === history;
+      m = await history.prompt(action, arg, valid, editable);
+      if (!valid()) return;
+    } else {
+      m = c.offered?.get(action)?.message;
+      if (!m || messageKey(thread, m) !== action) throw new Error('That message is no longer in view.');
+      m = editable(m);
+    }
+    const page = c.history?.page;
+    const range = page?.focus === action ? page?.range : undefined;
+    const reader = m && sources.inspect(this.t3, thread, m, arg === 'raw', range);
+    c.reader = { cmd: cmd.id, thread, ...reader, prompt: (m && isPrompt(m)) || undefined };
+    c.readerGen = Infinity;
+  }
+
   async runCommand(cmd) {
     const [a0, a1, a2] = cmd.args;
-    this.log(`command ${cmd.id}: ${cmd.verb} ${cmd.verb === 'send' || cmd.verb === 'new' ? a0 : cmd.args.join(' ').slice(0, 80)}`);
+    this.log(`command ${cmd.id}: ${cmd.verb} ${cmd.verb === 'say' ? '' : a0 || ''}`);
     // Commands run side by side, and `speak` waits for the reply's text: a stop or another
     // read that arrives meanwhile is the player's latest word, so that text isn't read.
     if (SPEECH_VERBS.has(cmd.verb)) this.latestSpeech = cmd;
     let ok = true;
-    let msg = null;
+    let msg = null, open;
     try {
       switch (cmd.verb) {
+        case 'history':
+        case 'inspect':
+        case 'recall':
+        case 'cite':
+        case 'side':
+          open = await this.conversationCommand(cmd);
+          this.urgent = true;
+          break;
+        case 'reply':
         case 'send': {
+          let text = a1;
+          if (cmd.verb === 'reply') {
+            if (!this.client?.selections) throw new Error('This quote expired. Open the reply and cite it again.');
+            text = this.client.selections.reply(a0, a1, cmd.args.slice(3));
+          }
           const attachments = await this.takeShots(a0, a0);
-          await this.t3.sendMessage(a0, a1, a2 || 'auto', attachments);
+          await this.t3.sendMessage(a0, text, a2 || 'auto', attachments);
+          if (this.client?.view === a0) this.client.history = null;
           msg = attachments.length ? `Sent with ${attachments.length} screenshot${attachments.length === 1 ? '' : 's'}` : 'Sent';
           break;
         }
@@ -618,6 +875,25 @@ export class Bridge {
           this.shots.delete(a0 || 'new');
           ok = null;
           break;
+        case 'image':
+          if (!this.images || this.client?.view !== a0) throw new Error('That image is no longer in view.');
+          this.images.load(a0, a1);
+          ok = null;
+          break;
+        case 'page': {
+          const [, key, frame, type, x, y] = cmd.args;
+          if (!this.images || this.client?.view !== a0 || !this.client.encrypted || !this.client.flags.includes('o')) {
+            throw new Error('That page is no longer in view.');
+          }
+          if (type === 'click' && (!/^\d+$/.test(x) || !/^\d+$/.test(y))) throw new Error('Click inside the page.');
+          this.images.interact(a0, key, frame, type, Number(x), Number(y), cmd.id);
+          // A warm page usually finishes in less than one capture poll.
+          // Let its pixels and acknowledgement share a slot. A slow page
+          // still receives a prompt ack, as does any newer strip sequence.
+          this.client.pageAck = { seq: this.client.seq, until: Date.now() + 200 };
+          ok = null;
+          break;
+        }
         case 'new': {
           // new <project> <text> [<instanceId> <model> [<effort>]] [<worktree>]; the model
           // is empty when only the reasoning level was picked, and worktree is "1" when
@@ -629,8 +905,8 @@ export class Bridge {
           if (effort) opts.effort = effort;
           if (worktree === '1') opts.worktree = true;
           const res = await this.t3.launchThread(a0, a1, attachments, opts);
-          msg = 'Thread started';
-          if (res?.threadId) this.results.push({ id: cmd.id, ok: true, open: res.threadId });
+          open = res?.threadId;
+          if (!open) msg = 'Thread started';
           break;
         }
         case 'model':
@@ -723,7 +999,7 @@ export class Bridge {
     // Until a snapshot says it acted on the addon's latest speech command, the
     // addon's speaker button goes by what the player clicked, not by `speech`.
     if (SPEECH_VERBS.has(cmd.verb) && this.client) this.client.speechCmd = Math.max(this.client.speechCmd || 0, cmd.id);
-    if (ok !== null) this.results.push({ id: cmd.id, ok, msg: msg ? escapeWow(msg) : undefined });
+    if (ok !== null) this.results.push({ id: cmd.id, ok, msg: msg ? escapeWow(msg) : undefined, ...(open && { open }) });
     if (this.results.length > 12) this.results.splice(0, this.results.length - 12);
     this.markDirty('important');
   }
@@ -791,14 +1067,18 @@ export class Bridge {
 
   async speechFor(threadId, which) {
     const t = this.t3.threads.get(threadId);
+    if (which?.startsWith?.('msg:')) {
+      const m = this.client?.view === threadId && this.client.offered?.get(which.slice(4))?.message;
+      return m ? (t?.title ? t.title + '. ' : '') + markdownToSpeech(spokenMessage(m)) : null;
+    }
     const proj = await this.projection(threadId);
     let text = lastAssistantText(proj);
     if (which === 'plan') {
       text = proposedPlan(proj);
     } else if (which && which !== 'last') {
-      const msgs = (proj?.messages || []).filter((m) => m.text);
+      const msgs = visibleMessages(proj);
       const m = msgs[Number(which) - 1];
-      if (m) text = m.text;
+      if (m) text = spokenMessage(m);
     }
     if (!text) return null;
     return (t?.title ? `${t.title}. ` : '') + markdownToSpeech(text);
@@ -829,15 +1109,20 @@ export class Bridge {
     v.inflight = new Promise((r) => setTimeout(r, wait))
       .then(() => this.t3.threadProjection(threadId))
       .then((p) => {
-        const prevLabel = activityLabel(v.projection);
+        const previous = v.projection;
+        const prevLabel = activityLabel(previous);
         const prevContent = v.contentKey;
         v.projection = p;
         v.fetchedAt = Date.now();
+        const older = threadId === this.client?.view && this.client.encrypted && this.client.flags.includes('o')
+          ? olderMedia(p, previous, (cursor) => this.t3.threadHistory(threadId, cursor)) : null;
         // Messages, questions and plans are worth a quick update; a new activity
         // label alone ("Thinking" -> "Running ls") can wait for the slower pace.
         const msgs = p.messages || [];
         const last = msgs.at(-1);
-        v.contentKey = [msgs.length, last?.text?.length, last?.updatedAt, pendingRequest(p)?.id, proposedPlan(p)?.length, (p.runs || []).filter((r) => r.status === 'queued').length].join('|');
+        const pages = (p.visibleTurnItems ?? p.turnItems ?? []).map((row) => htmlReference(row.item ?? row)?.attachmentId).filter(Boolean);
+        v.contentKey = [msgs.length, last?.text?.length, last?.updatedAt, last?.attachments?.length, pages.join(','),
+          pendingRequest(p)?.id, proposedPlan(p)?.length, (p.runs || []).filter((r) => r.status === 'queued').length].join('|');
         const prevSubs = v.subs;
         v.subs = (p.subagents || []).map((a) => a.status).join();
         if (threadId === this.client?.view) this.markDirty(v.contentKey !== prevContent ? 'view' : 'minor');
@@ -845,6 +1130,9 @@ export class Bridge {
         // An open subagent's status lives on its parent, so keep the parent loaded too.
         const up = this.t3.threads.get(threadId)?._from;
         if (threadId === this.client?.view && up?.kind === 'sub' && up.key) this.refreshView(up.key);
+        return older?.then((changed) => {
+          if (changed && !this.stopped && this.client?.view === threadId) this.markDirty('view');
+        });
       })
       .catch((err) => this.log(`thread ${threadId.slice(0, 8)}: ${err.message}`))
       .finally(() => {
@@ -991,43 +1279,104 @@ export class Bridge {
 
     let view;
     const viewId = this.client?.view;
+    // Reuse only static message bodies from the preceding snapshot. A
+    // stream update or card click normally changes just one of them.
+    const previousBodies = this.markdown;
+    this.markdown = new Map();
+    if (this.proc && !this.images) {
+      this.images = new Images({
+        addonsDir: this.addonsDir,
+        slots: this.persist.images ??= [],
+        read: (id, request, web) => readImage(this.t3, id, request, web),
+        changed: (interactive) => {
+          this.saveState();
+          if (interactive) this.urgent = true;
+          this.markDirty('view');
+        },
+      });
+    }
+    // A finished turn may have rewritten an earlier file. Check once per
+    // new message and after streaming, not on every token or heartbeat.
+    const last = this.views.get(viewId)?.projection?.messages?.at(-1);
+    const revision = last && [last.id, last.createdAt, !last.streaming && last.updatedAt].join('|');
+    this.images?.select(viewId, this.client?.encrypted && this.client.flags.includes('o'), revision, this.client?.flags.includes('l'));
     if (viewId) {
       const v = this.views.get(viewId);
       const t = t3.threads.get(viewId);
       if (v?.projection) {
         const p = v.projection;
-        const msgs = (p.messages || []).filter((m) => (m.role === 'user' || m.role === 'assistant') && m.text?.trim() && !isT3Notice(m));
+        const c = this.client;
+        const history = c.history;
+        const page = history?.page;
+        const msgs = page ? history.items : visibleMessages(p);
+        const step = page?.step || -1;
+        const start = page ? msgs.indexOf(page.anchor) : msgs.length - 1;
+        const offered = new Map();
+        c.offered = offered;
+        const selections = c.selections ??= new Selections();
+        const pending = !page && pendingRequest(p, this.images);
         let budget = 60000;
         const out = [];
-        for (let i = msgs.length - 1; i >= 0 && out.length < 40; i--) {
-          const m = msgs[i];
-          const text = markdownToWow(m.text, { maxChars: m.role === 'assistant' ? 4000 : 1500 });
-          budget -= text.length;
-          if (budget < 0 && out.length > 0) break;
-          out.unshift({ r: m.role === 'user' ? 'u' : 'a', t: text, at: sec(m.createdAt), live: m.streaming || undefined, n: i + 1 });
+        const plan = !page && t && threadStatus(t) === 'plan' ? planMessage(p) : null;
+        const planBody = plan ? formatted(plan, this.images, 60000) : null;
+        const planKey = plan?.id && messageKey(viewId, plan);
+        if (planKey) offered.set(planKey, { message: plan, revision: planBody.revision, limit: planBody.limit });
+        for (let i = start; i >= 0 && i < msgs.length && out.length < VIEW_MESSAGES; i += step) {
+          const original = msgs[i];
+          const citation = original.role === 'user' && readCitations(original.text, t3, viewId, selections);
+          const m = citation ? { ...original, text: citation.text } : original;
+          const key = messageKey(viewId, m);
+          const plainSource = m.text?.length <= 12000 && !imageAttachments(m).length;
+          const extra = (key ? 48 : 0) + (citation ? Buffer.byteLength(JSON.stringify(citation.quotes)) : 0);
+          const available = budget - (out.length ? extra : 0);
+          const body = (plainSource && previousBodies?.get(m.text)) || formatted(m, this.images, available);
+          if (!body || body.size > available) break;
+          // Pictures need fresh preview metadata and may name a file that
+          // has changed. Never memoize a resolved path or texture number.
+          if (plainSource && !body.b?.some((block) => block.image)) this.markdown.set(m.text, body);
+          budget -= body.size + extra;
+          const actions = key && (citation?.prompt ?? m.text)?.trim() ? true : undefined;
+          if (actions) offered.set(key, { message: original, revision: body.revision, limit: body.limit });
+          out.push({
+            r: m.role[0], t: body.t, b: body.b, at: sec(m.createdAt), live: m.streaming || undefined, n: i + 1,
+            k: key, actions, rev: actions && body.revision, quotes: citation?.quotes,
+          });
         }
+        if (step < 0) out.reverse();
         // Each of these walks the whole turn, so ask once.
-        const plan = t && threadStatus(t) === 'plan' ? proposedPlan(p) : null;
-        const sum = runSummary(p);
+        const sum = !page && runSummary(p);
         view = {
           id: viewId,
           msgs: out,
-          more: msgs.length > out.length || undefined,
-          pending: pendingRequest(p) || undefined,
-          act: t && threadStatus(t) === 'working' ? escapeWow(activityLabel(p) || 'Working') : undefined,
-          err: t?.lastError ? escapeWow(String(t.lastError).slice(0, 300)) : undefined,
-          plan: plan ? markdownToWow(plan, { maxChars: 6000 }) : undefined,
+          browse: true,
+          more: out[0]?.n > 1 || !!(page ? history.cursor : p.historyCursor) || undefined,
+          history: page ? {
+            cmd: page.cmd, focus: page.focus, match: page.match, quote: (page.focus && !page.query) || undefined,
+            waiting: p.runtimeRequests?.some((r) => r.status === 'pending') || undefined,
+            newer: out.at(-1)?.n < msgs.length || undefined, forward: step > 0 || undefined,
+          } : undefined,
+          pending: pending || undefined,
+          act: !page && t && threadStatus(t) === 'working' ? escapeWow(activityLabel(p) || 'Working') : undefined,
+          err: !page && t?.lastError ? escapeWow(String(t.lastError).slice(0, 300)) : undefined,
+          plan: planBody?.t,
+          planBlocks: planBody?.b,
+          planKey,
+          planRev: planBody?.revision,
           sum: sum ? escapeWow(sum) : undefined,
-          queued: queuedFollowUps(p) || undefined,
+          queued: (!page && queuedFollowUps(p)) || undefined,
           shots: this.shots.get(viewId)?.length || undefined,
         };
       } else {
         view = { id: viewId, loading: true };
       }
     }
+    this.images?.finishSelection();
     const fam = viewId ? this.familySection(viewId, list.some((r) => r.id === viewId)) : undefined;
 
-    const voice = this.voice.describe();
+    // Discovering speech programs can touch every PATH entry several
+    // times. The service refreshes it on its status timer, off the click
+    // path. Standalone snapshots have no timer and need a fresh reading.
+    const voice = this.voiceInfo ?? this.voice.describe();
     const models = this.modelsSection();
 
     const usage = [];
@@ -1055,6 +1404,7 @@ export class Bridge {
       threads: list,
       older: t3.olderSettled || undefined,
       view,
+      reader: this.client?.reader || undefined,
       fam,
       usage,
       dict: this.dictation,
@@ -1205,7 +1555,11 @@ export class Bridge {
     const resultsPending = this.results.some((r) => !r.sent);
     if (remaining <= 0) return null;
     if (this.urgent) return Math.max(0, 250 - since);
-    if (needAck || resultsPending) return Math.max(0, 400 - since);
+    if (needAck || resultsPending) {
+      const page = c?.pageAck;
+      const hold = !resultsPending && page && page.seq === c.seq ? page.until - Date.now() : 0;
+      return Math.max(0, 400 - since, hold);
+    }
     const reserve = remaining <= RESERVE;
     const f = Bridge.budgetFactor(remaining, total);
     if (this.dirty.important) return Math.max(BATCH, (reserve ? 30000 : (attending ? 1000 : 3000) * f) - since);
@@ -1379,6 +1733,7 @@ export class Bridge {
       this.log(`publish recovered after ${count} failed ${count === 1 ? 'try' : 'tries'} (${((Date.now() - since) / 1000).toFixed(1)}s)`);
     }
     for (const r of this.results) r.sent = true;
+    if (snapshot.reader && c) c.readerGen = Math.min(c.readerGen, gen);
     this.sentSpeaking = !!snapshot.speech.on;
     this.lastGen = gen;
     this.persist.gen = gen;
@@ -1403,6 +1758,7 @@ export class Bridge {
   }
 
   writeStatus() {
+    this.voiceInfo = this.voice.describe();
     const status = {
       version: VERSION,
       pid: process.pid,
@@ -1418,7 +1774,7 @@ export class Bridge {
       signals: { next: this.persist.sigCounter },
       rejected: { forged: this.rejected.forged, plainCommands: this.rejected.plainCommands },
       publishes: this.publishCount || 0,
-      voice: this.voice.describe(),
+      voice: this.voiceInfo,
       log: this.logs.slice(-30),
     };
     try {

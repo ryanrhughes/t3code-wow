@@ -78,6 +78,23 @@ local rows = ns.Transcript.scrollBox._rows or {}
 check(#rows > 0, "transcript rendered " .. #rows .. " elements")
 local listRows = ns.ThreadList.scrollBox._rows or {}
 check(#listRows > 0, "thread list rendered " .. #listRows .. " rows")
+do
+	local card
+	for _, row in ipairs(listRows) do
+		if row.ed.thread then card = row.frame break end
+	end
+	local title, width = card.Title, card:GetWidth()
+	local measure, calls = title.GetStringWidth, 0
+	title.GetStringWidth = function(self) calls = calls + 1 return measure(self) end
+	ns.ThreadList:Refresh()
+	check(calls == 0, "unchanged thread cards update their clocks without measuring titles")
+	card:SetWidth(width - 40)
+	ns.ThreadList:Refresh()
+	check(calls > 0, "a narrower thread card measures its title again")
+	title.GetStringWidth = measure
+	card:SetWidth(width)
+	ns.ThreadList:Refresh()
+end
 
 -- A snapshot may leave out the transcript and the project list when the bridge knows,
 -- from the hello, that this addon already has them. It names them in `same`.
@@ -752,6 +769,354 @@ check(f._scripts.OnGamePadStick(f, "Left", 0, -1) == false, "left stick consumed
 check(down(f, "PADFORWARD") == false and f._shown == false and not ns.Gamepad.capturing, "Start closes the window and gives the controller back")
 ns.Main:Open()
 check(ns.Gamepad.capturing, "reopened window takes the controller again")
+-- The same recycled row can show a long paragraph, a code fence or a
+-- plain line. No link, highlight or picture may survive from its last use.
+do
+	local saved = ns.Store.data.view
+	local img = { n = 3, alt = "Wide screenshot", w = 900, h = 200, tw = 1024, th = 256 }
+	local msg = { r = "a", n = 9, t = "Spoken text", b = {
+		{ h = 1, runs = { { "Progress" } } },
+		{ runs = { { "View " }, { "the guide", "bi", "https://example.org/path" }, { " and " }, { "a || b", "c" } } },
+		{ code = "local x = 1\nprint(x)", lang = "lua" },
+		{ image = img }, { image = { alt = "Not available", error = "Image unavailable" } },
+		{ align = "lr", rows = { { { { "Name" } }, { { "Value" } } }, { { { "Result" } }, { { "4" } } } } },
+		{ runs = { { "See the tasks", "", "#tasks" } } },
+		{ h = 3, anchor = "#tasks", runs = { { "Tasks" } } },
+		{ lead = "[x]", d = 1, runs = { { "Ready" } } },
+		{ lead = "[ ]", d = 1, runs = { { "Later" } } },
+	} }
+	ns.Store.data.view = { id = ns.viewId, msgs = { msg } }
+	ns.Transcript:Refresh(true)
+	local box = ns.Transcript.scrollBox
+	local rows = box._rows
+	local picture, missing = rows[5], rows[6]
+	check(rows[1].frame.Speak:IsShown() and not rows[1].frame.Body:IsShown() and rows[2].ed.kind == "md", "one speaker and no duplicate plain text above the blocks")
+	check(picture.frame.Picture._texture:find("Previews\\003", 1, true) and picture.frame.Picture._texCoord[2] == 900 / 1024, "the image crops its texture padding")
+	check(picture.ed.iw <= ns.Transcript:BodyWidth() and math.abs(picture.ed.iw / picture.ed.ih - 4.5) < 0.001, "a wide image keeps its aspect ratio within the transcript")
+	check(rows[8].frame.Labels[2]._points[1][2] == rows[7].frame.Labels[2]._points[1][2], "table columns align across rows")
+	check(rows[9].frame.Hits[1].action.jump == 10, "a link can jump to a later heading in the same message")
+	local task = rows[11].frame
+	check(task.Check:IsShown(), "a completed task shows the check mark")
+	ns.Markdown.Init(task, rows[12].ed)
+	check(not task.Check:IsShown(), "the next task reusing the row can be unchecked")
+	local link = rows[3].frame
+	link.Hits[1]:Click()
+	check(ns.Markdown.IsOpen() and T3CodePreviewFrame.Box:GetText() == "https://example.org/path", "link clicks expose only the copyable destination")
+	down(f, "PAD2")
+	check(not ns.Markdown.IsOpen() and f:IsShown(), "Back closes the copy panel, leaving the window open")
+	link.Hits[2]:Click()
+	check(T3CodePreviewFrame.Box:GetText() == "a || b", "inline code also opens in the copy panel")
+	ns.Markdown.Close()
+	rows[4].frame.Hits[1]:Click()
+	check(T3CodePreviewFrame.Box:GetText() == msg.b[3].code, "copying code leaves out syntax colors and the fence label")
+	ns.Markdown.Close()
+	ns.Markdown.Init(link, rows[2].ed)
+	check(not link.Hits[1]:IsShown() and not link.Labels[2]:IsShown() and not link.Fills[1]:IsShown(), "recycled Markdown rows clear old hit areas, text and fills")
+	ns.Gamepad:Highlight(picture.frame)
+	down(f, "PAD1")
+	check(ns.Markdown.IsOpen() and T3CodePreviewFrame.Image._texture == picture.frame.Picture._texture, "A expands the selected inline picture")
+	down(f, "PAD2")
+	check(not ns.Markdown.IsOpen() and f:IsShown() and ns.Gamepad.capturing, "B closes just the picture")
+	ns.Markdown.InitImage(picture.frame, missing.ed)
+	check(not picture.frame.Picture:IsShown() and picture.frame.Picture._texture == nil and picture.frame.Caption:GetText() == "Not available", "a missing image shows its caption without stale pixels")
+	ns.Store.data.view = saved
+	ns.Transcript:Refresh(true)
+	ns.Gamepad:SelectDefault()
+end
+-- Inline selection uses the text already on screen. The bridge sees a
+-- compact range only after the player chooses Cite or Side chat.
+do
+	local A, H = ns.Actions, ns.History
+	local box, queue = ns.Transcript.scrollBox, ns.Transport.queue
+	local id, old = ns.viewId, ns.Store.data.view
+	local draft = ns.Main.composer:GetInputText()
+	local saved = ns.db.drafts[id]
+	local assistant = { k = "a1", n = 30, r = "a", rev = "rev1", t = "First paragraph\ncafé || 例\nLast paragraph", actions = true }
+	local prompt = { k = "u1", n = 29, r = "u", t = "Try the ridge", actions = true }
+	local v = { id = id, browse = true, more = true, msgs = { prompt, assistant } }
+	ns.Store.data.view = v
+	ns.Main.composer:SetText("My draft")
+	ns.Main:Refresh()
+	ns.Transcript:Refresh(true)
+	local function reader(cmd, text, user)
+		ns.Store.data.reader = { thread = id, cmd = cmd.id, key = user and "u1" or "a1", role = user and "u" or "a",
+			token = not user and "frozen-text" or nil, prompt = user, text = text }
+		ns:Fire("DataChanged")
+		ns.Store.data.reader = nil
+	end
+	local function button(n) return box._rows[n].frame.Actions end
+	ns.Gamepad:Highlight(button(3))
+	local idle = #queue
+	down(f, "PAD1")
+	check(A:IsOpen() and #queue == idle and A.toolbar.Clip:GetText() == assistant.t, "selecting the full message is immediate and uses no slot")
+	local copy = A.toolbar.Clip
+	local point = copy._points[1]
+	check(copy._highlightColor[4] == 0 and point[1] == "TOPRIGHT" and point[2] == UIParent and point[3] == "TOPLEFT" and point[4] < 0
+		and copy:HasFocus() and copy._highlight[2] == #assistant.t, "the multiline clipboard selection stays focused but paints no highlight over the toolbar or game")
+	down(f, "PADDDOWN")
+	down(f, "PADDDOWN")
+	down(f, "PAD1")
+	local pin = table.remove(queue)
+	check(pin.verb == "cite" and pin.args[2] == assistant.k and pin.args[3] == assistant.rev and pin.args[6] == #assistant.t, "the bridge pins the selected revision in the background")
+	ns:Fire("CommandResult", { id = pin.id, ok = true })
+	local q = A:Draft()[1]
+	check(q.text == "café || 例" and q.from == #"First paragraph\n" and q.to == #"First paragraph\ncafé || 例", "a controller-selected line keeps UTF-8 byte offsets and literal pipes")
+	check(not A:IsOpen() and A.bar:IsShown() and ns.Main.composer:GetInputText() == "My draft", "citing preserves the text being composed")
+	A.bar.Quote:Click()
+	A.bar.Edit:SetText("Explain this")
+	A.bar.Edit._scripts.OnEnterPressed()
+	check(q.comment == "Explain this", "the quote's comment can be edited")
+	A.bar.Source:Click()
+	local jump = table.remove(queue)
+	check(jump.verb == "history" and jump.args[2] == "jump" and jump.args[3] == "a1" and jump.args[4] == q.token
+		and jump.args[5] == q.from and jump.args[6] == q.to, "source navigation passes the original message key and precise range")
+	ns:Fire("CommandResult", { id = jump.id, ok = true })
+	ns.Main:Send()
+	local send = table.remove(queue)
+	check(send.verb == "reply" and send.args[2] == "My draft" and send.args[4] == q.token and send.args[5] == q.from
+		and send.args[6] == q.to and send.args[7] == q.comment and not A:Draft(), "sending carries only the reference, range and comment")
+	ns:Fire("CommandResult", { id = send.id, ok = false })
+	check(A:Draft()[1] == q and ns.Main.composer:GetInputText() == "My draft", "a rejected citation restores the draft and quote")
+	A.bar.Remove:Click()
+	check(not A:Draft() and not A.bar:IsShown(), "removing the last quote returns the composer to its original size")
+	button(2):Click()
+	local before = #queue
+	A.toolbar.Edit:Click()
+	check(#queue == before and ns.Main.composer:GetInputText() == "My draft\n\nTry the ridge", "edit copy adds text without sending or discarding an existing draft")
+	ns.Main.composer:SetText("")
+	local eb = ns.Main.composer:GetEditBox()
+	eb._scripts.OnKeyDown(eb, "UP")
+	local up = table.remove(queue)
+	check(up.verb == "recall" and up.args[2] == "older", "Up in an empty composer asks for a prompt")
+	reader(up, "Find a path", true)
+	check(ns.Main.composer:GetInputText() == "Find a path", "recall fills the empty draft")
+	eb._scripts.OnKeyDown(eb, "DOWN")
+	local newer = table.remove(queue)
+	ns.Main.composer:SetText("Keep typing")
+	reader(newer, "Late response", true)
+	check(ns.Main.composer:GetInputText() == "Keep typing", "late recall never overwrites a new draft")
+	Stub.control = true
+	eb._scripts.OnKeyDown(eb, "F")
+	Stub.control = nil
+	check(H.bar:IsShown() and H.bar.Search:HasFocus(), "Ctrl+F opens conversation search")
+	H.bar.Search:SetText("ridge")
+	H.bar.Search._scripts.OnEnterPressed(H.bar.Search)
+	local find = table.remove(queue)
+	check(find.verb == "history" and find.args[2] == "find" and find.args[3] == "ridge", "typing a query costs just one command on Enter")
+	ns:Fire("CommandResult", { id = find.id, ok = true })
+	v.history = { cmd = find.id, focus = "u1", match = "Try the ridge", newer = true }
+	ns.Transcript:Refresh(true)
+	check(box._scrolledTo == 2 and box._rows[3].ed.text:find("ridge") and H.bar.Next:IsEnabled(), "a match scrolls to its source and offers another match")
+	box._scrolledTo = nil
+	ns.Transcript:Refresh(true)
+	check(not box._scrolledTo or box._scrolledTo == "end", "a refresh does not scroll to the same search hit twice")
+	box._rows[1].frame:Click()
+	local previous = table.remove(queue)
+	check(previous.args[2] == "older" and previous.args[3] == "u1", "paging uses the first message key")
+	ns:Fire("CommandResult", { id = previous.id, ok = true })
+	H.bar.Latest:Click()
+	local latest = table.remove(queue)
+	check(latest.args[2] == "latest" and not H.bar:IsShown(), "Latest leaves search")
+	ns:Fire("CommandResult", { id = latest.id, ok = true })
+	v.history = nil
+	assistant.t, assistant.rev = "Choose the river", "rev2"
+	ns.Transcript:Refresh(true)
+	local cursor = GetCursorPosition
+	local x, y = 11 * 7, 294
+	_G.GetCursorPosition = function() return x, y end
+	local body = box._rows[3].frame
+	body._scripts.OnMouseDown(body, "LeftButton")
+	x = 16 * 7
+	body._scripts.OnMouseUp(body, "LeftButton")
+	check(A:IsOpen() and A.toolbar.Clip:GetText() == "river" and body._selectionCount == 1, "dragging on the real body highlights just the selected word")
+	A.toolbar.Side:Click()
+	local side = table.remove(queue)
+	check(side.verb == "side" and side.args[2] == "a1" and side.args[4] == 11 and side.args[5] == 16, "a side chat starts from a selected source without a prompt")
+	check(f.Pages.threads.Right.Hint:GetText():find("Opening side chat", 1, true), "there is immediate feedback while the side chat opens")
+	ns:Fire("CommandResult", { id = side.id, ok = true, open = "new-side" })
+	check(ns.viewId == "new-side" and A:Draft()[1].text == "river" and ns.db.drafts[id] == "Keep typing", "the side chat gets the selection and leaves the parent draft alone")
+	check(ns.Family.tabs:IsShown() and ns.Family.tabs.Main.target == id and ns.Family:ChatParent() == id, "the main tab is available before the new side chat's snapshot arrives")
+	A:Remove()
+	ns.Main:SelectThread(id)
+	check(ns.Main.composer:GetInputText() == "Keep typing", "returning to the parent restores its draft")
+	assistant.b = {
+		{ runs = { { "Take the " }, { "ridge", "b" }, { " past" } } },
+		{ runs = { { "Moonleaf Hollow" } } },
+	}
+	assistant.rev = "rev3"
+	ns.Transcript:Refresh(true)
+	local first, second = box._rows[4].frame, box._rows[5].frame
+	first.Labels[1]._left, first.Labels[2]._left, first.Labels[3]._left, second.Labels[1]._top = 0, 63, 105, 270
+	x, y = 56, 262
+	idle = #queue
+	second._scripts.OnMouseDown(second, "LeftButton")
+	x, y = 63, 294
+	second._scripts.OnMouseUp(second, "LeftButton")
+	check(A.toolbar.Clip:GetText() == "ridge past\nMoonleaf" and first._selectionCount == 2 and second._selectionCount == 1,
+		"a reverse drag joins styles and paragraphs, preserving word boundaries")
+	check(#queue == idle and A.toolbar.Clip:HasFocus(), "the native copy shortcut is ready before contacting the bridge")
+	assistant.rev = "rev4"
+	assistant.b[3] = { runs = { { "Still writing" } } }
+	ns.Transcript:Refresh(true)
+	check(A:IsOpen() and A.toolbar.Clip:GetText() == "ridge past\nMoonleaf", "streaming more text preserves the selected passage")
+	assistant.b[1].runs[2][1], assistant.rev = "bridge", "rev5"
+	ns.Transcript:Refresh(true)
+	check(not A:IsOpen() and first._selectionCount == 0, "a recycled message cannot inherit a selection")
+	_G.GetCursorPosition = cursor
+	button(3):Click()
+	A.toolbar.Format:Click()
+	local late = table.remove(queue)
+	down(f, "PAD2")
+	reader(late, "Not wanted now")
+	check(not A:IsOpen() and f:IsShown(), "B cancels a pending inspection without reopening on delivery")
+	ns.Store.data.view, ns.db.drafts[id] = old, saved
+	ns.Main.composer:SetText(draft)
+	ns.Main:Refresh()
+	ns.Transcript:Refresh(true)
+	ns.Gamepad:SelectDefault()
+end
+-- HTML is a sequence of pictures of the same page. A click on a scaled
+-- picture must reach the right original pixel, at most once per update.
+do
+	local saved, cursor = ns.Store.data.view, GetCursorPosition
+	local image = { n = 7, html = true, page = "page-token", alt = "Chart", w = 728, h = 768, tw = 1024, th = 1024,
+		down = true, targets = { { 84, 40 }, { 176, 40 } } }
+	local msg = { r = "h", n = 1, t = "Chart", b = { { image = image } } }
+	ns.Store.data.view = { id = ns.viewId, msgs = { msg } }
+	ns.Transcript:Refresh(true)
+	local box, queue = ns.Transcript.scrollBox, ns.Transport.queue
+	local row = box._rows[2].frame
+	check(not box._rows[1].frame.Speak:IsShown() and row.Picture:IsShown(), "a published HTML card has no speech button")
+	row.Picture._left, row.Picture._top = 24, 620
+	row._scale = 1.25
+	_G.GetCursorPosition = function() return (24 + row.Picture:GetWidth() / 4) * 1.25, (620 - row.Picture:GetHeight() / 2) * 1.25 end
+	local before = #queue
+	row:Click()
+	row:Click()
+	check(#queue == before + 1 and ns.Html.Busy(image), "a second click waits for the updated page")
+	local cmd = table.remove(queue)
+	check(cmd.verb == "page" and cmd.args[1] == ns.viewId and cmd.args[2] == image.page and cmd.args[3] == 7
+		and cmd.args[4] == "click" and cmd.args[5] == 182 and cmd.args[6] == 384, "clicks use the original pixels, accounting for the UI scale and margins")
+	_G.GetCursorPosition = cursor
+	ns:Fire("CommandResult", { id = cmd.id, ok = true })
+	check(ns.Html.Busy(image), "acknowledging a click does not complete it")
+	image.done = cmd.id
+	ns:Fire("DataChanged")
+	check(not ns.Html.Busy(image), "an unchanged texture can complete a click")
+	row = box._rows[2].frame
+	row._scripts.OnClick(row, "RightButton")
+	local panel = T3CodeHtmlFrame
+	check(ns.Html.IsOpen() and panel.Next:IsEnabled() and not panel.Prev:IsEnabled(), "right-click opens a paged HTML view")
+	panel._scripts.OnMouseWheel(panel, 1)
+	check(#queue == before, "cannot scroll above the first screen")
+	panel._scripts.OnMouseWheel(panel, -1)
+	cmd = table.remove(queue)
+	check(cmd.args[4] == "next" and not panel.Next:IsEnabled(), "the mouse wheel requests the next screen")
+	image.n, image.done, image.down, image.up = 8, cmd.id, nil, true
+	ns:Fire("DataChanged")
+	check(panel.Image._texture:find("Previews\\008", 1, true) and panel.Prev:IsEnabled() and not panel.Next:IsEnabled(), "the open page follows the new texture and scroll position")
+	down(f, "PAD2")
+	check(not ns.Html.IsOpen() and f:IsShown() and ns.Gamepad.capturing, "Back closes only the page")
+	ns.Gamepad:Highlight(box._rows[2].frame)
+	down(f, "PAD1")
+	down(f, "PADDRIGHT")
+	down(f, "PAD1")
+	cmd = table.remove(queue)
+	check(panel.Marker:IsShown() and cmd.args[3] == 8 and cmd.args[5] == 176 and cmd.args[6] == 40, "controller selection clicks a control in the new screen")
+	ns:Fire("CommandResult", { id = cmd.id, ok = false, msg = "Page changed" })
+	check(not ns.Html.Busy(image), "a rejected page action leaves the controls usable")
+	down(f, "PAD3")
+	cmd = table.remove(queue)
+	check(cmd.args[4] == "reset", "X resets the page")
+	image.done = cmd.id
+	ns:Fire("DataChanged")
+	ns.Store.data.view = saved
+	ns:Fire("DataChanged")
+	check(not ns.Html.IsOpen() and not panel.Image._texture and #queue == before, "a removed page releases its overlay and does not replay input")
+	ns.Transcript:Refresh(true)
+	ns.Gamepad:SelectDefault()
+end
+-- Performance invariants for Markdown and HTML cards: clicks, streaming updates,
+-- live status changes and unrelated snapshots avoid rebuilding the ScrollBox or
+-- re-painting unchanged panels and blocks, while keeping anchor jumps isolated.
+do
+	local savedView, savedKey, cursor = ns.Store.data.view, ns.Store.viewKey, GetCursorPosition
+	local th = ns.Store:Thread(ns.viewId)
+	local savedStatus, savedLabel, savedStart = th.s, th.l, th.st
+	th.s, th.l, th.st = "working", "Step 1", time() - 5
+	local function makeView(streamText, htmlN, htmlDone, extraBlock)
+		local blocks = {
+			{ runs = { { "Jump ", "" }, { "ahead", "", "#end" } } },
+			{ code = "local n = 1", lang = "lua" },
+		}
+		if extraBlock then table.insert(blocks, { runs = { { extraBlock } } }) end
+		table.insert(blocks, { h = 3, anchor = "#end", runs = { { "End" } } })
+		return {
+			id = ns.viewId,
+			msgs = {
+				{ r = "a", n = 1, t = "Rich", b = blocks },
+				{ r = "h", n = 2, t = "Card", b = { { image = {
+					n = htmlN, html = true, page = "perf-page", alt = "Card",
+					w = 728, h = 768, tw = 1024, th = 1024, down = true, done = htmlDone,
+					targets = { { 80, 40 } },
+				} } } },
+				{ r = "a", n = 3, live = true, t = "Live", b = { { runs = { { streamText } } } } },
+			},
+		}
+	end
+	ns.Store.data.view, ns.Store.viewKey = makeView("Hello", 7), "perf-1"
+	ns.Transcript:Refresh(true)
+	local box = ns.Transcript.scrollBox
+	local dp0 = ns.Transcript.dp
+	local codeLayout = box._rows[3].ed.layout
+	local jumpBefore = box._rows[2].ed.hits[1].jump
+	local cardRow = box._rows[6].frame
+	cardRow.Picture._left, cardRow.Picture._top = 20, 600
+	_G.GetCursorPosition = function() return 100, 500 end
+	local qBefore = #ns.Transport.queue
+	cardRow:Click()
+	local clickCmd = table.remove(ns.Transport.queue)
+	_G.GetCursorPosition = cursor
+	check(ns.Transcript.dp == dp0 and cardRow.Action:GetText() == "Updating…", "clicking an HTML card updates its action in place without rebuilding the transcript")
+	ns:Fire("CommandResult", { id = clickCmd.id, ok = false, msg = "busy" })
+	check(ns.Transcript.dp == dp0 and cardRow.Action:GetText() == "Enlarge to scroll", "a rejected HTML action clears in place without rebuilding the transcript")
+
+	-- Unrelated DataChanged while enlarged HTML panel is open does not repaint its texture.
+	ns.Html.Open(box._rows[6].ed.image)
+	local panel = T3CodeHtmlFrame
+	local origSetTex, texCalls = panel.Image.SetTexture, 0
+	panel.Image.SetTexture = function(self, ...) texCalls = texCalls + 1 return origSetTex(self, ...) end
+	ns:Fire("DataChanged")
+	check(texCalls == 0, "unrelated DataChanged does not repaint the enlarged HTML texture")
+	box._rows[6].ed.image.n = 8
+	ns:Fire("DataChanged")
+	check(texCalls == 1 and panel.Image._texture:find("Previews\\008", 1, true), "a new HTML texture still repaints the enlarged panel")
+	panel.Image.SetTexture = origSetTex
+	ns.Html.Close()
+
+	-- Same-height streaming update and HTML texture update patch in place and reuse cached blocks.
+	ns.Store.data.view, ns.Store.viewKey = makeView("Hello world", 9), "perf-2"
+	ns.Transcript:Refresh()
+	check(ns.Transcript.dp == dp0 and box._rows[3].ed.layout == codeLayout, "same-height streaming reuses cached block layouts and patches in place")
+	check(box._rows[8].frame.Labels[1]:GetText() == "Hello world" and box._rows[6].frame.Picture._texture:find("Previews\\009", 1, true), "in-place patch updates both the streaming paragraph and HTML texture")
+
+	-- Live status label changes update the live note in place without rebuilding the transcript.
+	th.l = "Step 2"
+	ns.Transcript:Refresh()
+	local liveRow = box._rows[#box._rows]
+	check(ns.Transcript.dp == dp0 and liveRow.ed.live and liveRow.frame.Text:GetText():find("Step 2", 1, true), "live status label changes update in place without rebuilding the transcript")
+
+	-- Inserting a block before an anchor shifts the jump target without mutating the cached layout.
+	ns.Store.data.view, ns.Store.viewKey = makeView("Hello world", 9, nil, "Inserted paragraph"), "perf-3"
+	ns.Transcript:Refresh()
+	check(box._rows[2].ed.hits[1].jump == jumpBefore + 1 and box._rows[2].ed.layout.hits[1].jump == nil, "anchor jump targets stay accurate when cached blocks shift")
+
+	check(#ns.Transport.queue == qBefore, "perf checks left no queued commands")
+	th.s, th.l, th.st = savedStatus, savedLabel, savedStart
+	ns.Store.data.view, ns.Store.viewKey = savedView, savedKey
+	ns.Transcript:Refresh(true)
+	ns.Gamepad:SelectDefault()
+end
 -- Commands and skills from the controller: the bar's insert button, then a row.
 do
 	local saved = ns.Store.commands
@@ -1063,7 +1428,6 @@ do
 
 	for _, case in ipairs({
 		{ up = { id = FAMILY_PARENT, t = "Base", s = "open", k = "fork" }, text = "Forked from: Base" },
-		{ up = { id = FAMILY_PARENT, t = "Base", s = "open", k = "side" }, text = "Side chat of: Base" },
 		{ up = { id = "e1~sender", t = "Base", s = "open", k = "sent", env = "laptop" }, text = "Sent from laptop: Base" },
 		{ up = { t = "Base", k = "sent" }, text = "Sent from another computer: Base", off = true },
 	}) do
@@ -1081,6 +1445,55 @@ do
 	check(label({ "side" }, { "working" }) == "Side chats (1) · 1 working", "Kids names side chats, with how many are working")
 	check(label({ "sent", "sent" }, { "input", "plan" }) == "Sent to other computers (2) · 2 need you", "Kids names threads sent away, with how many need you")
 	check(label({ "sub", "fork", "sent" }, { "waiting", "working", "open" }) == "Started here (3) · 2 working", "mixed children are threads started here")
+end
+
+-- A side chat stays accessible while the parent is selected, even if the
+-- thread also has agents working under it. Each tab keeps its own draft.
+do
+	local tabs = ns.Family.tabs
+	local parent = ParentFamily()
+	local side = ChildFamily(6, { id = FAMILY_PARENT, t = "Base", s = "open", k = "side" })
+	side.me.s = "open"
+	parent.kids = { familyKids[1], { id = side.id, t = "A question", s = "open", k = "side" } }
+	ns.Main:SelectThread(FAMILY_PARENT)
+	ShowFamily(parent)
+	check(tabs:IsShown() and tabs.Main.active and not tabs.First.active and tabs.First.target == side.id,
+		"a side chat has its own tab on the main conversation")
+	check(#bar.Kids.options == 1 and bar.Kids.options[1].value == familyKids[1].id, "only agents remain in the subagent list")
+	ns.Main.composer:SetText("parent words")
+	tabs.First:Click()
+	check(ns.viewId == side.id and tabs.First.active and tabs.Main:IsVisible(), "the main tab remains visible during the switch")
+	ShowFamily(side)
+	check(not bar:IsShown() and tabs.First.Line:IsShown() and not tabs.Main.Line:IsShown()
+		and ns.ThreadList:SelectedId() == FAMILY_PARENT, "a side chat keeps the parent highlighted and shows the active tab instead of a subthread link")
+	check(#ns.Transcript.items == 1 and ns.Transcript.items[1].text:find("Main chat", 1, true),
+		"an empty side chat explains how to return instead of offering unrelated quick replies")
+	ns.Main.composer:SetText("side words")
+	f.Bar.Back:Click()
+	check(ns.viewId == FAMILY_PARENT and ns.Main.composer:GetInputText() == "parent words", "Back from a side chat restores the main draft")
+	ShowFamily(parent)
+	ns.Gamepad:Highlight(tabs.Main)
+	down(f, "PADDRIGHT")
+	check(ns.Gamepad.selected == tabs.First, "D-pad right moves from the main chat to its side chat")
+	down(f, "PAD1")
+	ShowFamily(side)
+	check(ns.viewId == side.id and ns.Main.composer:GetInputText() == "side words", "reopening the side tab restores its own draft")
+	ns.Main.composer:ClearFocus()
+	down(f, "PAD2")
+	check(ns.viewId == FAMILY_PARENT and f:IsShown(), "controller Back returns to the main chat without closing the window")
+	table.insert(parent.kids, { id = KidId(8), s = "working", t = "Second", k = "side" })
+	table.insert(parent.kids, { id = KidId(9), s = "open", t = "Third", k = "side" })
+	ShowFamily(parent)
+	check(tabs.More:IsVisible() and #tabs.More.options == 3, "additional side chats remain accessible in the tab row")
+	tabs.More:Click()
+	ns.UI.ListOpen().Box._rows[3].frame:Click()
+	ShowFamily(ChildFamily(9, side.up))
+	check(tabs.Second.active and tabs.Second.target == KidId(9), "choosing a later side chat keeps its tab visible")
+	tabs.Main:Click()
+	ShowFamily(ParentFamily())
+	check(not tabs:IsShown() and ns.Transcript.top == bar, "when the last side chat is gone the conversation gives the space back")
+	ns.Main.composer:SetText("")
+	ns.db.drafts[side.id] = nil
 end
 
 -- Controller: the bar is a row of its own in the conversation column.
@@ -1193,6 +1606,9 @@ ns.Transport.signals = "ok"
 -- files. Only a fresh snapshot moves the bell position (to the bridge's nextSig).
 local function BellPath(k) return string.format("Interface\\AddOns\\T3Code\\Signals\\%05d.wav", 3991 + (k - 1) % 8) end
 local freshFile = os.tmpname()
+-- Stock Lua 5.1 on Windows can return a name in the drive root, where
+-- the player may have no write access.
+if freshFile:match("^\\[^\\]+$") and os.getenv("TEMP") then freshFile = os.getenv("TEMP") .. freshFile end
 do
 	local fh = assert(io.open(freshFile, "w"))
 	fh:write(string.format("dofile(%q) T3Code_Inbox.gen = 9e15 T3Code_Inbox.nextSig = 503\n", snapshot))
@@ -1519,6 +1935,10 @@ do
 	check(ns.Color("gold", "Start") == "|c" .. ns.Theme.ACCENT_HEX .. "Start|r", "a heading uses the accent instead of the game's gold")
 	-- Every color text carries is the theme's, so a light theme stays readable.
 	local mk = ns.Theme.MARKUP
+	do
+		local palette = ns.Markdown.Palette()
+		check(ns.Theme.Contrast(palette.muted, palette.overlay) >= 4.5, "a long quote stays readable when the theme's hint color is faint")
+	end
 	check(mk.white == "ffa9b1d6" and mk.grey == "ff565f89" and mk.red == "fff7768e" and mk.green == "ff9ece6a"
 		and mk.orange == "ffeb927b" and mk.blue == "ff7aa2f7" and mk.agent == mk.blue, "the game's text colors map to Tokyo Night's")
 	local mapped = true

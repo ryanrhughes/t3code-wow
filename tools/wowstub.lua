@@ -42,6 +42,36 @@ local GETTERS = {
 	GetChecked = function(self) return self._checked end,
 	HasFocus = function(self) return self._focus or false end,
 	GetStringHeight = function(self) local t = (self._text or "") local n = 1 for _ in t:gmatch("\n") do n = n + 1 end return n * 14 + math.floor(#t / 80) * 14 end,
+	-- FontString selection uses one-based byte boundaries and coordinates in
+	-- the scaled UI. Synthetic lines use the same 7-pixel advance as below.
+	FindCharacterIndexAtCoordinate = function(self, x, y)
+		local text = TextOf(self)
+		local col = math.max(0, math.floor((x - self:GetLeft()) / 7 + 0.5))
+		local row = math.max(0, math.floor((self:GetTop() - y) / 14))
+		local line, i = 0, 1
+		while line < row do
+			local at = text:find("\n", i, true)
+			if not at then break end
+			i, line = at + 1, line + 1
+		end
+		local endAt = text:find("\n", i, true) or (#text + 1)
+		local index = i
+		while col > 0 and index < endAt do
+			index = index + 1
+			while text:sub(index, index):find("[\128-\191]") do index = index + 1 end
+			col = col - 1
+		end
+		return index, line == row and y <= self:GetTop() and x >= self:GetLeft() and col == 0
+	end,
+	CalculateScreenAreaFromCharacterSpan = function(self, left, right)
+		self._span = { left, right }
+		return { { left = (left - 1) * 7, bottom = 0, width = (right - left) * 7, height = 14 } }
+	end,
+	GetStringWidth = function(self)
+		local text = (self._text or ""):gsub("||", "|")
+		local _, count = text:gsub("[^\128-\191]", "")
+		return count * 7
+	end,
 	GetScrollPercentage = function() return 1 end,
 	HasScrollableExtent = function() return false end,
 	IsEnabled = function(self) return self._enabled ~= false end,
@@ -71,9 +101,10 @@ local GETTERS = {
 	GetRegions = function(self) return unpack(self._regions or {}) end,
 	GetScale = function(self) return self._scale or 1 end,
 	GetCenter = function(self) Stub.geo = (Stub.geo or 0) + 1 return 100 + (Stub.geo % 7) * 40, 500 - Stub.geo * 3 end,
-	GetTop = function() return 300 end,
+	GetLeft = function(self) return self._left or 0 end,
+	GetTop = function(self) return self._top or 300 end,
 	GetBottom = function() return 280 end,
-	GetEffectiveScale = function() return 1 end,
+	GetEffectiveScale = function(self) return self._scale or 1 end,
 	GetDataProviderSize = function(self) return self._dp and #self._dp._items or 0 end,
 	FindElementData = function(self, i) return self._dp and self._dp._items[i] end,
 	FindElementDataIndex = function(self, ed) for i, e in ipairs(self._dp and self._dp._items or {}) do if e == ed then return i end end end,
@@ -87,9 +118,12 @@ local SETTERS = {
 	SetText = function(self, t)
 		self._text = t and tostring(t) or ""
 		self._cursor = nil
+		self._highlight = nil
 		if self._eb then self._eb._cursor = nil end
 	end,
-	SetCursorPosition = function(self, n) self._cursor = n end,
+	SetCursorPosition = function(self, n) self._cursor, self._highlight = n, nil end,
+	HighlightText = function(self, a, b) self._highlight = { a or 0, b or #TextOf(self) } end,
+	ClearHighlightText = function(self) self._highlight = nil end,
 	Show = function(self)
 		local was = self._shown
 		self._shown = true
@@ -110,8 +144,10 @@ local SETTERS = {
 	SetColorTexture = function(self, r, g, b, a) self._color = { r, g, b, a or 1 } end,
 	SetVertexColor = function(self, r, g, b, a) self._vertex = { r, g, b, a or 1 } end,
 	SetTextColor = function(self, r, g, b, a) self._textColor = { r, g, b, a or 1 } end,
+	SetHighlightColor = function(self, r, g, b, a) self._highlightColor = { r, g, b, a or 1 } end,
 	SetAlpha = function(self, a) self._alpha = a end,
 	SetTexture = function(self, tex) self._texture = tex end,
+	SetTexCoord = function(self, ...) self._texCoord = { ... } end,
 	-- A font file the client can't load: SetFont answers false and sets nothing.
 	SetFont = function(self, path, size, flags)
 		if Stub.missingFonts and Stub.missingFonts[path] then return false end
@@ -170,13 +206,22 @@ local SETTERS = {
 		end
 	end,
 	ForEachFrame = function(self, fn) for _, r in ipairs(self._rows or {}) do fn(r.frame, r.ed) end end,
+	ScrollToElementDataIndex = function(self, index) self._scrolledTo = index end,
+	ScrollToEnd = function(self) self._scrolledTo = "end" end,
 	-- ScrollingEditBox
 	RegisterCallback = function(self, event, fn, owner)
 		local cbs = rawget(self, "_callbacks") or {}
 		rawset(self, "_callbacks", cbs)
 		cbs[event] = function(...) fn(owner, ...) end
 	end,
-	Insert = function(self, t) self._text = ((self._text or "")) .. t end,
+	Insert = function(self, t)
+		local owner = self._owner or self
+		local text = TextOf(self)
+		local a = self._highlight and self._highlight[1] or self:GetCursorPosition()
+		local b = self._highlight and self._highlight[2] or a
+		owner._text = text:sub(1, a) .. t .. text:sub(b + 1)
+		self._cursor, self._highlight = a + #t, nil
+	end,
 	SetupMenu = function(self, gen) self._menu = gen end,
 	GenerateMenu = function(self)
 		if not self._menu then return end
@@ -305,6 +350,7 @@ _G.debugprofilestop = function() return os.clock() * 1000 end
 _G.geterrorhandler = function() return function(e) error(e, 2) end end
 _G.InCombatLockdown = function() return false end
 _G.IsShiftKeyDown = function() return false end
+_G.IsControlKeyDown = function() return Stub.control or false end
 _G.PlaySound = function(id) table.insert(Stub.sounds, id) end
 _G.StopSound = noop
 _G.ReloadUI = function() Stub.reloaded = true end
