@@ -25,6 +25,17 @@ UI\Widgets.lua
 UI\MainFrame.lua
 UI\Suggest.lua
 UI\ThreadList.lua
+UI\Markdown.lua
+UI\Preview.lua
+UI\Playback.lua
+UI\Inspect.lua
+UI\Card.lua
+UI\Reader.lua
+UI\Html.lua
+UI\Selection.lua
+UI\Actions.lua
+UI\History.lua
+UI\Draft.lua
 UI\Transcript.lua
 UI\Family.lua
 UI\Usage.lua

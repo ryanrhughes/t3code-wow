@@ -1,6 +1,6 @@
 // The bridge's Windows helper. windows.js starts Windows PowerShell 5.1 with
 //
-//   Add-Type -LiteralPath <this file> -ReferencedAssemblies System.Drawing,System.Web.Extensions
+//   Add-Type -LiteralPath <this file> -ReferencedAssemblies System.Drawing,System.Web.Extensions,PresentationCore,WindowsBase,System.Xaml
 //   [T3CodeWow.Helper]::Run()
 //
 // so this is compiled on the player's PC each time the bridge starts, by the compiler
@@ -26,6 +26,7 @@
 //   grab      hwnd, w, h            state, via, width, height                     width*height*3 bytes, RGB
 //             or x, y, w, h         (no hwnd: copy the screen at x,y)
 //   shot      hwnd, quality         state, width, height                          a JPEG file
+//   preview   file, size            width, height                                 width*height*4 bytes, BGRA
 //
 //   state: "ok" | "gone" (not a window any more) | "minimized" | "cloaked" (on another
 //          virtual desktop) | "hung" (not answering, and reading it needed PrintWindow).
@@ -48,6 +49,8 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
+using Media = System.Windows.Media;
+using Imaging = System.Windows.Media.Imaging;
 
 namespace T3CodeWow {
   public static class Helper {
@@ -97,6 +100,7 @@ namespace T3CodeWow {
       { "windows", Windows },
       { "grab", Grab },
       { "shot", Shot },
+      { "preview", Preview },
     };
 
     static readonly JavaScriptSerializer json = new JavaScriptSerializer();
@@ -318,6 +322,43 @@ namespace T3CodeWow {
         parameters.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, Convert.ToInt64(request["quality"]));
         scaled.Save(jpeg, Array.Find(ImageCodecInfo.GetImageEncoders(), delegate(ImageCodecInfo codec) { return codec.FormatID == ImageFormat.Jpeg.Guid; }), parameters);
         return jpeg.ToArray();
+      }
+    }
+
+    // Decode a private temporary copy through Windows Imaging Component.
+    // This also picks up installed system codecs such as WebP. Keep only
+    // the first frame, at most 'size' pixels along its longer side.
+    static byte[] Preview(Dictionary<string, object> request, Dictionary<string, object> reply) {
+      int size = Convert.ToInt32(request["size"]);
+      using (FileStream input = File.OpenRead((string)request["file"])) {
+        Imaging.BitmapDecoder decoder = Imaging.BitmapDecoder.Create(input,
+          Imaging.BitmapCreateOptions.IgnoreColorProfile, Imaging.BitmapCacheOption.OnDemand);
+        Imaging.BitmapSource source = decoder.Frames[0];
+        if ((long)source.PixelWidth * source.PixelHeight > 24000000) throw new ArgumentException("image size");
+        double scale = Math.Min(1, (double)size / Math.Max(source.PixelWidth, source.PixelHeight));
+        Media.TransformGroup transform = new Media.TransformGroup();
+        if (scale < 1) transform.Children.Add(new Media.ScaleTransform(scale, scale));
+        if (decoder is Imaging.JpegBitmapDecoder) {
+          int orientation = 1;
+          try {
+            Imaging.BitmapMetadata meta = source.Metadata as Imaging.BitmapMetadata;
+            if (meta != null) orientation = Convert.ToInt32(meta.GetQuery("/app1/ifd/{ushort=274}"));
+          } catch (NotSupportedException) {}
+          if (orientation == 2 || orientation == 4 || orientation == 5 || orientation == 7)
+            transform.Children.Add(new Media.ScaleTransform(-1, 1));
+          if (orientation == 3 || orientation == 4) transform.Children.Add(new Media.RotateTransform(180));
+          if (orientation == 6 || orientation == 7) transform.Children.Add(new Media.RotateTransform(90));
+          if (orientation == 5 || orientation == 8) transform.Children.Add(new Media.RotateTransform(270));
+        }
+        if (transform.Children.Count > 0) source = new Imaging.TransformedBitmap(source, transform);
+        source = new Imaging.FormatConvertedBitmap(source, Media.PixelFormats.Bgra32, null, 0);
+        int w = source.PixelWidth, h = source.PixelHeight;
+        if (w > size || h > size) throw new ArgumentException("preview size");
+        byte[] pixels = new byte[w * h * 4];
+        source.CopyPixels(pixels, w * 4, 0);
+        reply["width"] = w;
+        reply["height"] = h;
+        return pixels;
       }
     }
 

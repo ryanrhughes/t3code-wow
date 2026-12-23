@@ -416,23 +416,54 @@ export class T3Client extends EventEmitter {
 
   // ---- reads ---------------------------------------------------------------
 
-  async http(pathname) {
+  async http(pathname, signal) {
     const token = await this.tokenProvider();
     const res = await fetch(new URL(pathname, this.origin || (await this.originProvider())), {
+      signal,
       headers: { authorization: `Bearer ${token}`, 'x-t3-orchestration-protocol': String(PROTOCOL) },
     });
     if (!res.ok) throw new Error(`${pathname}: HTTP ${res.status}`);
     return res.json();
   }
 
-  threadProjection(threadId) {
-    return this.http(`/api/orchestration/threads/${encodeURIComponent(threadId)}/bounded`).then((d) => d.projection);
+  async threadProjection(threadId) {
+    const data = await this.http(`/api/orchestration/threads/${encodeURIComponent(threadId)}/bounded`);
+    if (data.hasMoreHistory) data.projection.historyCursor = data.historyCursor;
+    return data.projection;
+  }
+
+  threadHistory(threadId, cursor) {
+    const query = new URLSearchParams({ cursor, deferWork: '1', deferTurns: '1' });
+    return this.http(`/api/orchestration/threads/${encodeURIComponent(threadId)}/history?${query}`, AbortSignal.timeout(4000));
+  }
+
+  // The desktop's signed, short-lived asset URL. Fetch it only on the
+  // machine that issued it, without forwarding a session or following a
+  // redirect. Don't put the signed URL in a snapshot or an error message.
+  async imageAsset(resource) {
+    const origin = this.origin;
+    const { relativeUrl } = await this.request('assets.createUrl', { resource }, { timeout: 6000 });
+    const url = new URL(relativeUrl, origin);
+    if (url.origin !== new URL(origin).origin || !url.pathname.startsWith('/api/assets/') || url.username || url.password) {
+      throw new Error('invalid asset location');
+    }
+    return fetch(url, { redirect: 'error', signal: AbortSignal.timeout(8000) });
   }
 
   // ---- writes --------------------------------------------------------------
 
   dispatch(command) {
     return this.request('orchestration.dispatchCommand', { commandId: randomUUID(), ...command });
+  }
+
+  // Opening a side chat prepares a draft. Only Send starts a run.
+  async forkSideChat(sourceThreadId) {
+    const targetThreadId = randomUUID();
+    await this.dispatch({
+      type: 'thread.fork', createdBy: 'user', creationSource: 'web',
+      sourceThreadId, targetThreadId, sourcePoint: { type: 'latest_stable' }, sideChat: true,
+    });
+    return targetThreadId;
   }
 
   sendMessage(threadId, text, mode = 'auto', attachments = []) {

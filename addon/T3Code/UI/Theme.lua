@@ -202,6 +202,7 @@ end
 
 -- Hex markup for the colors text carries ("ffrrggbb"), by ns.COLORS key.
 Theme.MARKUP = {}
+Theme.MARKDOWN = setmetatable({}, { __index = Theme.MODERN })
 -- `accent` as WoW font markup. Headings and the bridge's markdown use the game's
 -- gold; in this window that gold means the accent.
 Theme.ACCENT_HEX = "ff7aa2f7"
@@ -238,6 +239,16 @@ function Theme.Apply(paletteId, accentChoice, clear)
 	mk.gold, mk.white, mk.grey = Theme.ACCENT_HEX, Hex(fg), Hex(pal.textDim)
 	mk.green, mk.red, mk.orange = Hex(pal.green), Hex(pal.red), Hex(pal.orange)
 	mk.blue, mk.agent = Hex(pal.blue), Hex(pal.blue)
+	-- A quote, link or comment can be an entire paragraph of small text.
+	-- Bring faint inks toward the foreground until they remain readable.
+	for _, role in ipairs({ "muted", "blue", "green", "red", "accent" }) do
+		local ink = M[role]
+		for i = 1, 8 do
+			if Theme.Contrast(ink, bg) >= 4.5 then break end
+			ink = Mix(M[role], fg, i / 8)
+		end
+		Theme.MARKDOWN[role] = ink
+	end
 	if Theme.UpdateFonts then Theme.UpdateFonts() end
 	return M
 end

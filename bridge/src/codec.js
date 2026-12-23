@@ -435,14 +435,14 @@ const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
   return c >>> 0;
 });
 
-function crc32(buf) {
+export function crc32(buf) {
   let c = 0xffffffff;
   for (const byte of buf) c = CRC_TABLE[(c ^ byte) & 0xff] ^ (c >>> 8);
   return (c ^ 0xffffffff) >>> 0;
 }
 
 // Encode an RGB image as a PNG, for screenshots when ImageMagick isn't there to make a JPEG.
-export function encodePNG({ width, height, data }) {
+export function encodePNG({ width, height, data }, alpha = false) {
   const chunk = (type, body) => {
     const head = Buffer.alloc(8);
     head.writeUInt32BE(body.length, 0);
@@ -454,9 +454,10 @@ export function encodePNG({ width, height, data }) {
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(width, 0);
   ihdr.writeUInt32BE(height, 4);
-  ihdr.set([8, 2, 0, 0, 0], 8); // 8-bit RGB, no interlace
-  const rows = Buffer.alloc((width * 3 + 1) * height);
-  for (let y = 0; y < height; y++) data.copy(rows, y * (width * 3 + 1) + 1, y * width * 3, (y + 1) * width * 3);
+  ihdr.set([8, alpha ? 6 : 2, 0, 0, 0], 8);
+  const stride = width * (alpha ? 4 : 3);
+  const rows = Buffer.alloc((stride + 1) * height);
+  for (let y = 0; y < height; y++) data.copy(rows, y * (stride + 1) + 1, y * stride, (y + 1) * stride);
   return Buffer.concat([
     Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
     chunk('IHDR', ihdr),

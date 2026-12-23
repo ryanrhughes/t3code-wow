@@ -524,7 +524,7 @@ export class StripCapture {
     if (res.status !== 'ok') return res;
     this.lastImage = res.image;
     const out = decodeImage(res.image, this.hint, { searchY: res.searchY });
-    if (!out) return { status: 'empty' };
+    if (!out) return { status: 'empty', via: res.via };
     this.hint = out.geo;
     if (out.error) {
       this.stats.rejected++;

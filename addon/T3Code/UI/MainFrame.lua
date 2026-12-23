@@ -569,9 +569,11 @@ function M:CreateThreadsPage(page)
 		end
 	end, M)
 	box:RegisterCallback("OnTextChanged", function(_, _, userChanged)
+		if userChanged then ns.History:ForgetPrompt() end
 		M:UpdateCounter()
 		ns.Interacted()
 		ns.Suggest:OnTextChanged(userChanged)
+		ns.Draft:Changed()
 	end, M)
 	box:RegisterCallback("OnEscapePressed", function()
 		if not ns.Suggest:Close() then box:ClearFocus() end
@@ -591,6 +593,9 @@ function M:CreateThreadsPage(page)
 
 	ns.Family:Create(right, header)
 	ns.Transcript:Create(right, header, composer)
+	ns.Actions:Create(right)
+	ns.History:Create(right)
+	ns.Draft:Create(right)
 end
 
 function M:CreateButtonBar(f)
@@ -641,7 +646,7 @@ function M:CreateButtonBar(f)
 				if v.msgs[i].r == "a" then last = v.msgs[i] break end
 			end
 		end
-		if last then ns.Speak(last.t, ns.viewId, last.n) end
+		if last then ns.Speak(last.t, ns.viewId, last.actions and ("msg:" .. last.k) or last.n) end
 	end)
 	bar.Speak:SetPoint("LEFT", bar.Mic, "RIGHT", gap, 0)
 
@@ -679,16 +684,20 @@ end
 ---------------------------------------------------------------------------
 -- Pages, sidebar
 
+function M:ShowConversationBar(show)
+	for _, key in ipairs(self.BAR_KEYS) do
+		-- Refresh and New belong to the thread list and follow the sidebar.
+		if key ~= "Refresh" and key ~= "New" then self.frame.Bar[key]:SetShown(show) end
+	end
+end
+
 function M:ShowPage(page)
 	local f = self.frame
 	self.page = page
 	for name, p in pairs(f.Pages) do p:SetShown(name == page) end
 	for _, tab in ipairs(f.Tabs) do tab:SetChecked(tab.page == page) end
 	local threads = page == "threads"
-	for _, key in ipairs(M.BAR_KEYS) do
-		-- Refresh and New belong to the thread list: they follow the sidebar instead.
-		if key ~= "Refresh" and key ~= "New" then f.Bar[key]:SetShown(threads) end
-	end
+	self:ShowConversationBar(threads)
 	f.SidebarToggle:SetShown(threads)
 	if page == "usage" then ns.Usage:Refresh() end
 	if page == "settings" then ns.Settings:Refresh() end
@@ -735,6 +744,8 @@ function M:SaveDraft()
 end
 
 function M:LoadDraft()
+	ns.Draft:Close()
+	ns.History:ForgetPrompt()
 	local key = self.mode == "new" and "__new" or ns.viewId
 	self.composer:SetText(key and ns.db.drafts[key] or "")
 	self:UpdateCounter()
@@ -761,10 +772,16 @@ function M:SelectThread(id, opts)
 end
 
 function M:Back()
+	if ns.Markdown.IsOpen() then return ns.Markdown.Close() end
 	if self.mode == "new" then
 		self.mode = "thread"
 		self:LoadDraft()
 		self:Refresh()
+		return
+	end
+	local mainChat = ns.Family:ChatParent()
+	if mainChat then
+		ns.Family:OpenChat(mainChat)
 		return
 	end
 	if not self.frame.Pages.threads.Left:IsShown() then
@@ -793,7 +810,10 @@ end
 
 function M:StartNewThread(projectId)
 	self:Create()
+	ns.Markdown.Close()
 	self:SaveDraft()
+	ns.Actions:Close()
+	ns.History:Reset()
 	self.mode = "new"
 	self.newModel, self.newEffort = nil, nil
 	local filter = ns.db.settings.project
@@ -947,7 +967,8 @@ end
 function M:Send(textOverride)
 	local text = textOverride or self.composer:GetInputText() or ""
 	text = strtrim(text)
-	if text == "" then return end
+	local quotes = not textOverride and ns.Actions:Draft()
+	if text == "" and not quotes then return end
 	local fam = self.mode ~= "new" and ns.Store:Family()
 	if fam and fam.ro then
 		ns.Print("This subagent is read only: it can't take messages. Message the thread that started it instead.")
@@ -973,23 +994,27 @@ function M:Send(textOverride)
 		self.pendingNew = id
 		self.pendingNewText = text
 		ns.db.drafts.__new = nil
-	elseif ns.viewId and not textOverride and ns.Transcript:CustomAnswer(text) then
+	elseif ns.viewId and not textOverride and not quotes and ns.Transcript:CustomAnswer(text) then
 		ns.db.drafts[ns.viewId] = nil
 	elseif ns.viewId then
 		local id
-		if ns.db.settings.steerFollowUps then
+		if quotes then
+			id = ns.Actions:Send(text)
+		elseif ns.db.settings.steerFollowUps then
 			id = ns.Transport:Send("send", ns.viewId, text, "steer")
 		else
 			id = ns.Transport:Send("send", ns.viewId, text)
 		end
 		if not id then return end -- too long; the composer keeps it
-		ns.Transcript:AddLocalEcho(ns.viewId, text)
-		ns.db.drafts[ns.viewId] = nil
+		ns.Transcript:AddLocalEcho(ns.viewId, quotes and ("[Quote] " .. text) or text)
+		if not textOverride then ns.db.drafts[ns.viewId] = nil end
 	else
 		ns.Print("Pick a thread, or start a new one.")
 		return
 	end
 	if not textOverride then
+		ns.Draft:Close()
+		ns.History:ForgetPrompt()
 		self.composer:SetText("")
 		self.composer:ClearFocus()
 	end
@@ -1056,7 +1081,8 @@ end
 -- The line under the message box: the screenshots attached, else on a thread what the
 -- controller's buttons do.
 function M:ShowHint()
-	local hint = self:ShotHint()
+	local side = ns.Actions.side
+	local hint = side and side.quote.thread == ns.viewId and self.mode == "thread" and ns.Color("gold", "Opening side chat…") or self:ShotHint()
 	if not hint and self.mode ~= "new" and ns.Gamepad and ns.Gamepad:IsActive() then hint = ns.Gamepad:HintText() end
 	self.frame.Pages.threads.Right.Hint:SetText(hint or "")
 end
@@ -1137,6 +1163,8 @@ function M:ApplyTheme()
 	local section = ns.Settings.section
 	self:SaveDraft()
 	ns.Suggest:Teardown()
+	ns.History:Reset()
+	ns.Actions:Teardown()
 	if self.frame then self.frame:Hide() end
 	self.frame, self.composer, self.placeholder, self.snoozePanel = nil, nil, nil, nil
 	ns.ThreadList:Teardown()
@@ -1262,6 +1290,8 @@ function M:Refresh()
 	local right = f.Pages.threads.Right
 	local header = right.Header
 	local t = ns.Store:Thread(ns.viewId)
+	local mainChat = ns.Family:ChatParent()
+	f.Bar.Back:SetText(mainChat and "Main chat" or "Back")
 	-- The typed-time box belongs to the thread it was opened on.
 	local panel = self.snoozePanel
 	if panel and panel:IsShown() and (panel.threadId ~= ns.viewId or self.mode == "new" or not t or t.s == "snoozed") then panel:Hide() end
@@ -1334,6 +1364,8 @@ function M:Refresh()
 			local busy = ns.db.settings.steerFollowUps and "Steer the agent" or "Queue a follow-up"
 			if fam and fam.ro then
 				self:SetPlaceholder("Read only: this subagent can't take messages.")
+			elseif mainChat and not (t.s == "working" or t.run) then
+				self:SetPlaceholder("Ask in this side chat  (Shift+Enter for a new line)")
 			else
 				self:SetPlaceholder(((t.s == "working" or t.run) and busy or "Message the agent") .. "  (Shift+Enter for a new line)")
 			end
@@ -1345,6 +1377,7 @@ function M:Refresh()
 				local status = rel and rel.s and (ns.Color(ns.Store.StatusColor(rel.s), ns.Store.StatusText(rel.s)) .. "  ·  ") or ""
 				f.Subtitle:SetText(rel and rel.t or ns.Color("grey", "Loading…"))
 				header.Text:SetText(status .. ns.Color("grey", "Loading…"))
+				if mainChat then self:SetPlaceholder("Ask in this side chat") end
 			else
 				f.Subtitle:SetText(ns.Color("grey", "No thread selected"))
 				header.Text:SetText(ns.Color("grey", "Pick a thread on the left, or start a new one"))
@@ -1376,6 +1409,8 @@ function M:Refresh()
 	ns.Suggest:Sync()
 	ns.ThreadList:Refresh()
 	ns.Family:Refresh()
+	ns.History:Refresh()
+	ns.Actions:Refresh()
 	ns.Transcript:Refresh()
 	ns.Transcript:ShowReading()
 	-- The thread title belongs to the threads page. The other pages name themselves.

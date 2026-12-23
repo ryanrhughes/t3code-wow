@@ -1,5 +1,5 @@
--- The family bar, under the open thread's header: the thread it came from (Up) and the
--- threads it started (Kids). Both are buttons, so the controller reaches them.
+-- The thread header has tabs for its conversations and, separately, links
+-- to related work (subagents, forks and threads on other computers).
 
 local _, ns = ...
 local UI = ns.UI
@@ -65,9 +65,181 @@ function F.KidsOptions(kids)
 end
 
 ---------------------------------------------------------------------------
+-- Keep the main conversation and its side chats together. The parent
+-- snapshot lists all its chats, while a child only knows its own parent.
+-- Retain these small labels during the round trip, never message bodies.
+
+local function ChatTab(parent, width)
+	local b = CreateFrame("Button", nil, parent)
+	b:SetSize(width, 26)
+	local theme = ns.Theme.Get()
+	b.Text = UI.Text(b, "GameFontHighlightSmall", "CENTER")
+	b.Text:SetPoint("LEFT", 5, 1)
+	b.Text:SetPoint("RIGHT", -5, 1)
+	b.Text:SetWordWrap(false)
+	b.Fill = ns.Theme.Solid(b, theme and theme.selected or { 1, 0.82, 0, 0.09 })
+	b.Fill:SetAllPoints()
+	b.Line = ns.Theme.Solid(b, theme and theme.accent or { 1, 0.82, 0 })
+	b.Line:SetPoint("BOTTOMLEFT")
+	b.Line:SetPoint("BOTTOMRIGHT")
+	b.Line:SetHeight(2)
+	ns.Theme.Solid(b, theme and theme.hover or { 1, 1, 1, 0.12 }, "HIGHLIGHT"):SetAllPoints()
+	b:SetScript("OnClick", function(self) F:OpenChat(self.target) end)
+	UI.Tooltip(b, function(self) return self.title end, function(self) return self.tip end)
+	return b
+end
+
+local function ChatStrip(right, header)
+	local strip = CreateFrame("Frame", nil, right)
+	strip:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -3)
+	strip:SetPoint("TOPRIGHT", header, "BOTTOMRIGHT", 0, -3)
+	strip:SetHeight(26)
+	strip:Hide()
+	local theme = ns.Theme.Get()
+	local rule = ns.Theme.Solid(strip, theme and theme.hairline or { 0.45, 0.36, 0.2, 0.6 })
+	rule:SetPoint("BOTTOMLEFT")
+	rule:SetPoint("BOTTOMRIGHT")
+	rule:SetHeight(1)
+	strip.Main = ChatTab(strip, 94)
+	strip.Main:SetPoint("LEFT")
+	strip.First = ChatTab(strip, 102)
+	strip.First:SetPoint("LEFT", strip.Main, "RIGHT", 2, 0)
+	strip.Second = ChatTab(strip, 102)
+	strip.Second:SetPoint("LEFT", strip.First, "RIGHT", 2, 0)
+	local more = ns.Actions.Link(strip, "More…", 64, function(self) UI.OpenList(self) end)
+	more:SetPoint("LEFT", strip.Second, "RIGHT", 2, 0)
+	more.options, more.listWidth, more.listAlignRight = {}, 340, true
+	more.Update = function(self) self.value = nil end
+	more.onChange = function(id) F:OpenChat(id) end
+	UI.Tooltip(more, "All side chats")
+	strip.More = more
+	strip.buttons = { strip.Main, strip.First, strip.Second, more }
+	return strip
+end
+
+local function ShowTab(tab, target, label, title, status)
+	if not target then tab:Hide() tab.target = nil return end
+	local active = target == ns.viewId
+	tab.target, tab.title, tab.tip = target, title or label, StatusWord(status)
+	if tab.label ~= label or tab.active ~= active then
+		tab.label, tab.active = label, active
+		tab.Text:SetText(label)
+		tab.Fill:SetShown(active)
+		tab.Line:SetShown(active)
+		local theme = ns.Theme.Get()
+		if theme then ns.Theme.SetText(tab.Text, active and theme.accent or theme.text)
+		elseif active then tab.Text:SetTextColor(1, 0.82, 0)
+		else tab.Text:SetTextColor(0.85, 0.85, 0.85) end
+	end
+	tab:Show()
+end
+
+local function FindChat(group, id)
+	if not group then return end
+	for i, chat in ipairs(group.sides) do if chat.id == id then return i end end
+end
+
+function F:RememberSide(parent, child)
+	self.chatLayout = nil
+	local group = self.group
+	if not group or group.main ~= parent then
+		local t = ns.Store:Thread(parent)
+		group = { main = parent, title = t and t.title, sides = {} }
+		self.group = group
+	end
+	local i = FindChat(group, child) or #group.sides + 1
+	local t = ns.Store:Thread(child)
+	if t or not group.sides[i] then group.sides[i] = { id = child, t = t and t.title or "Side chat", s = t and t.s } end
+	group.last = child
+end
+
+function F:ChatParent()
+	if ns.Main.mode ~= "thread" then return end
+	local fam = ns.Store:Family()
+	if fam and fam.up and fam.up.k == "side" then return fam.up.id end
+	if FindChat(self.group, ns.viewId) then return self.group.main end
+end
+
+function F:OpenChat(id)
+	if not id or id == ns.viewId then return end
+	ns.Main:SelectThread(id)
+	if ns.Gamepad.capturing then
+		for _, tab in ipairs(self.tabs.buttons) do
+			if tab.target == id and tab:IsVisible() then ns.Gamepad:Highlight(tab) return end
+		end
+	end
+end
+
+-- Opening a chat must leave its way back in place while its view loads.
+function F:RefreshChats(fam)
+	local id = ns.Main.mode == "thread" and ns.viewId
+	local view = ns.Store:View()
+	local loaded = view and not view.loading
+	-- The family is its own snapshot part. Streaming and status ticks can
+	-- reuse the tabs, the filtered child list and any open dropdown.
+	local cached = self.chatLayout
+	if cached and cached.fam == fam and cached.id == id and cached.loaded == loaded then
+		return cached.up, cached.kids
+	end
+	local up = fam and fam.up
+	local others, sides = {}, {}
+	for _, kid in ipairs(fam and fam.kids or {}) do
+		local list = kid.k == "side" and sides or others
+		list[#list + 1] = kid
+	end
+	local group = self.group
+	if not id then
+		group = nil
+	elseif up and up.k == "side" and up.id then
+		self:RememberSide(up.id, id)
+		group = self.group
+		group.title, group.status = up.t, up.s
+		up = nil
+		-- A side chat can itself start a side chat.
+		for _, kid in ipairs(sides) do
+			if not FindChat(group, kid.id) then table.insert(group.sides, kid) end
+		end
+	elseif #sides > 0 then
+		local t = ns.Store:Thread(id)
+		group = { main = id, title = t and t.title, status = t and t.s, sides = sides,
+			last = group and group.main == id and group.last }
+	elseif fam or loaded or not (group and (group.main == id or FindChat(group, id))) then
+		group = nil
+	end
+	self.group = group
+	local tabs = self.tabs
+	tabs:SetShown(group ~= nil)
+	if group then
+		ShowTab(tabs.Main, group.main, "Main chat", group.title, group.status)
+		local count = #group.sides
+		local second = math.max(2, FindChat(group, group.last) or 2)
+		local function Side(tab, i)
+			local chat = group.sides[i]
+			ShowTab(tab, chat and chat.id, count == 1 and "Side chat" or ("Side chat " .. i), chat and chat.t, chat and chat.s)
+		end
+		Side(tabs.First, 1)
+		Side(tabs.Second, second)
+		local more = tabs.More
+		more:SetShown(count > 2)
+		if count > 2 then
+			more.options = {}
+			for i, chat in ipairs(group.sides) do
+				table.insert(more.options, { value = chat.id, label = "Side chat " .. i .. "  ·  " .. chat.t })
+			end
+			local open = UI.ListOpen()
+			if open and open.owner == more then UI.RefreshList() end
+		end
+	end
+	local kids = #others > 0 and others or nil
+	self.chatLayout = { id = id, fam = fam, loaded = loaded, up = up, kids = kids }
+	return up, kids
+end
+
+---------------------------------------------------------------------------
 -- The bar
 
 function F:Create(right, header)
+	self.tabs = ChatStrip(right, header)
 	local bar = CreateFrame("Frame", nil, right)
 	bar:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -3)
 	bar:SetPoint("TOPRIGHT", header, "BOTTOMRIGHT", 0, -3)
@@ -137,7 +309,7 @@ end
 
 -- The bar hangs off the window; a rebuilt window needs a new one.
 function F:Teardown()
-	self.bar = nil
+	self.bar, self.tabs, self.chatLayout = nil, nil, nil
 end
 
 -- The status sits right after the title, so cut the title short enough to leave it room.
@@ -156,11 +328,16 @@ function F:Refresh()
 	local bar = self.bar
 	if not bar then return end
 	local fam = ns.Main.mode == "thread" and ns.Store:Family() or nil
-	local up = fam and fam.up
-	local kids = fam and fam.kids and #fam.kids > 0 and fam.kids or nil
+	local up, kids = self:RefreshChats(fam)
+	local above = self.tabs:IsShown() and self.tabs or ns.Transcript.header
+	if bar.above ~= above then
+		bar.above = above
+		bar:SetPoint("TOPLEFT", above, "BOTTOMLEFT", 0, -3)
+		bar:SetPoint("TOPRIGHT", above, "BOTTOMRIGHT", 0, -3)
+	end
 	local shown = (up or kids) and true or false
 	bar:SetShown(shown)
-	ns.Transcript:SetTop(shown and bar or nil)
+	ns.Transcript:SetTop(shown and bar or above)
 	if not shown then
 		self:LandBack(false)
 		return

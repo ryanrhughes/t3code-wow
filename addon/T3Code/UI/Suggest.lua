@@ -312,6 +312,12 @@ function S:Attach(composer)
 	-- reports the arrows as "UP", "DOWN", "LEFT" and "RIGHT".
 	editBox:HookScript("OnKeyDown", ns.Safe(function(_, key)
 		local s = S.state
+		if key == "F" and IsControlKeyDown() and ns.History.toggle:IsShown() then
+			S:Close()
+			ns.History:Toggle()
+			return
+		end
+		if not s and (key == "UP" or key == "DOWN") and not IsShiftKeyDown() then ns.History:Recall(key) end
 		if not s then return end
 		if key == "UP" or key == "DOWN" then
 			S:Move(key == "UP" and -1 or 1)
