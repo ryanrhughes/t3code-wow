@@ -47,6 +47,18 @@ local function ChooseClear(value)
 	if ns.db.settings.theme == "modern" then ns.Main:ApplyOpacity() end
 end
 
+local MOVING_TITLE = "Opacity while moving"
+local MOVING_DESC = "Fades the whole window while you move. Slide all the way right to turn fading off."
+
+local function MovingSlider(parent, width)
+	local slider = UI.Slider(parent, width, 10, 100, 5, function(value)
+		if value == ns.db.settings.movingOpacity then return end
+		ns.db.settings.movingOpacity = value
+		ns.Main.ApplyMovementOpacity()
+	end, function(value) return value == 100 and "Off" or value .. "%" end)
+	slider:SetValue(ns.db.settings.movingOpacity, true)
+	return slider
+end
 
 local CHECKS = {
 	{ section = "tracker", key = "tracker", label = "Show T3 Code in the tracker area", title = "Show in the tracker area", desc = "Lists what's running, what needs you, and what just finished.", after = function() ns.Tracker:Refresh() end },
@@ -148,16 +160,20 @@ function S:CreateClassic(page)
 		return b
 	end
 
-	-- A label and its dropdown on one line; every dropdown starts at the same x.
-	local function Choice(col, label, onChange, options, value)
+	-- A label and its control on one line, aligned across the column.
+	local function PlaceControl(col, label, control)
 		local mid = col.y - CLASSIC_CHOICE / 2
 		local text = UI.Text(page, "GameFontHighlight")
 		text:SetPoint("LEFT", page, "TOPLEFT", col.x + 4, mid)
 		text:SetText(label)
-		local dd = UI.Dropdown(page, 240, onChange)
-		dd:SetPoint("LEFT", page, "TOPLEFT", col.x + CLASSIC_LABEL_W, mid)
-		dd:SetOptions(options, value)
+		control:SetPoint("LEFT", page, "TOPLEFT", col.x + CLASSIC_LABEL_W, mid)
 		col.y = col.y - CLASSIC_CHOICE
+	end
+
+	local function Choice(col, label, onChange, options, value)
+		local dd = UI.Dropdown(page, 240, onChange)
+		PlaceControl(col, label, dd)
+		dd:SetOptions(options, value)
 		return dd
 	end
 
@@ -196,6 +212,9 @@ function S:CreateClassic(page)
 				{ value = "large", label = "Large" },
 				{ value = "xlarge", label = "Extra large" },
 			}, ns.db.settings.windowScale or "auto")
+			self.movingOpacity = MovingSlider(page, 240)
+			PlaceControl(col, "While moving", self.movingOpacity)
+			UI.Tooltip(self.movingOpacity, MOVING_TITLE, MOVING_DESC)
 		end,
 	}
 
@@ -241,11 +260,7 @@ function S:CreateClassic(page)
 	local report = UI.Button(page, "Report a problem", 150, function() ns.Main:ShowPage("threads") ns.Main:Report() end)
 	report:SetPoint("LEFT", selftest, "RIGHT", 10, 0)
 	UI.Tooltip(report, "Report a problem", "Puts diagnostics in the message box and attaches a screenshot, for the thread you have open (or a new one).")
-	local all = { extras.testNotice, extras.testVoice, self.voice, self.design, self.size, reload, resetTracker, selftest, report }
-	self.controls = {}
-	for i = 1, 9 do
-		if all[i] then table.insert(self.controls, all[i]) end
-	end
+	self.controls = { extras.testNotice, extras.testVoice, self.voice, self.design, self.size, self.movingOpacity, reload, resetTracker, selftest, report }
 end
 
 -- One setting row: a name, the line under it, a hairline, and the control on the right.
@@ -477,6 +492,15 @@ function S:CreateModern(page)
 		{ value = "xlarge", label = "Extra large" },
 	}, ns.db.settings.windowScale or "auto")
 
+	local movingRow = CreateFrame("Frame", nil, content)
+	self.movingOpacity = MovingSlider(movingRow, 200)
+	self.movingOpacity:SetPoint("RIGHT", -8, 0)
+	Describe(movingRow, MOVING_TITLE, MOVING_DESC, self.movingOpacity, theme)
+	movingRow.section = "window"
+	movingRow.hay = "opacity while moving movement fade transparency window"
+	table.insert(self.rows, movingRow)
+	table.insert(self.controls, self.movingOpacity)
+
 	local paletteHay = "theme omarchy colors light dark modern"
 	for _, p in ipairs(Theme.Palettes()) do paletteHay = paletteHay .. " " .. p.label:lower() end
 	self.palette = ChoiceRow("modern", "Theme", "One of Omarchy's own themes.", paletteHay, 220, ChoosePalette)
@@ -585,7 +609,7 @@ end
 function S:Teardown()
 	self.page, self.checks, self.controls = nil, nil, nil
 	self.voice, self.size, self.design, self.accent, self.opacity, self.info = nil, nil, nil, nil, nil, nil
-	self.palette = nil
+	self.palette, self.movingOpacity = nil, nil
 	self.rows, self.nav, self.search, self.heading, self.subhead = nil, nil, nil, nil, nil
 	self.infoRow, self.content, self.empty, self.section = nil, nil, nil, nil
 end

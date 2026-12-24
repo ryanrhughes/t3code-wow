@@ -112,6 +112,7 @@ local DEFAULTS = {
 		subagentRows = true, -- a running subagent gets a row of its own in the list
 		quietInstances = true,
 		windowScale = "auto",
+		movingOpacity = 50, -- percent of normal window opacity while moving (100 disables fading)
 		padChord = "auto",
 		theme = "classic", -- classic (the game's own look) | modern (Omarchy's UI kit)
 		palette = "tokyo-night", -- modern window only: one of Omarchy's built-in themes (UI/Palettes.lua)
@@ -145,6 +146,9 @@ end
 -- Settings saved by an earlier version. The fixed accents (verdigris, ice, copper,
 -- gold) gave way to the theme's own; a theme Omarchy no longer ships is Tokyo Night.
 function ns.MigrateSettings(s)
+	if type(s.movingOpacity) ~= "number" or s.movingOpacity < 10 or s.movingOpacity > 100 then
+		s.movingOpacity = DEFAULTS.settings.movingOpacity
+	end
 	if s.accent ~= "class" and s.accent ~= "theme" then s.accent = "theme" end
 	local known
 	for _, p in ipairs(ns.PALETTES or {}) do

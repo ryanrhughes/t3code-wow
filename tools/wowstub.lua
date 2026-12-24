@@ -70,6 +70,7 @@ local GETTERS = {
 	GetVerticalScrollRange = function(self) return self._vrange or 0 end,
 	GetRegions = function(self) return unpack(self._regions or {}) end,
 	GetScale = function(self) return self._scale or 1 end,
+	GetAlpha = function(self) return self._alpha or 1 end,
 	GetCenter = function(self) Stub.geo = (Stub.geo or 0) + 1 return 100 + (Stub.geo % 7) * 40, 500 - Stub.geo * 3 end,
 	GetTop = function() return 300 end,
 	GetBottom = function() return 280 end,
@@ -140,6 +141,9 @@ local SETTERS = {
 		if MISSING.events[e] then error('Attempt to register unknown event "' .. e .. '"', 2) end
 		Stub.events[e] = Stub.events[e] or {}
 		Stub.events[e][self] = true
+	end,
+	UnregisterAllEvents = function(self)
+		for _, frames in pairs(Stub.events) do frames[self] = nil end
 	end,
 	CreateTexture = function(self) return addRegion(self, Stub.NewFrame("Texture", self)) end,
 	CreateFontString = function(self, _, _, font)
@@ -304,6 +308,7 @@ _G.GetTime = function() return Stub.now or os.clock() end
 _G.debugprofilestop = function() return os.clock() * 1000 end
 _G.geterrorhandler = function() return function(e) error(e, 2) end end
 _G.InCombatLockdown = function() return false end
+_G.IsPlayerMoving = function() return Stub.moving or false end
 _G.IsShiftKeyDown = function() return false end
 _G.PlaySound = function(id) table.insert(Stub.sounds, id) end
 _G.StopSound = noop

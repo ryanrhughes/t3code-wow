@@ -1112,6 +1112,54 @@ function M:ApplyScale()
 	self.frame:SetScale(scale)
 end
 
+-- Fade the whole window, leaving the modern ground and everything outside the
+-- window (in particular the link strip) alone. Only a transition needs OnUpdate.
+local FADE_TIME = 0.15
+local movement = CreateFrame("Frame")
+
+local function FadeWindow(self, elapsed)
+	self.elapsed = self.elapsed + elapsed
+	if self.elapsed >= FADE_TIME then
+		M.frame:SetAlpha(self.to)
+		self:SetScript("OnUpdate", nil)
+	else
+		M.frame:SetAlpha(self.from + (self.to - self.from) * (self.elapsed / FADE_TIME))
+	end
+end
+
+movement:SetScript("OnEvent", function(self, event)
+	-- A quick change of direction can reverse a fade partway through.
+	self.from = M.frame:GetAlpha()
+	self.to = event == "PLAYER_STARTED_MOVING" and self.moving or self.resting
+	self.elapsed = 0
+	self:SetScript("OnUpdate", self.from ~= self.to and FadeWindow or nil)
+end)
+
+-- Opening the window, switching designs or zoning can miss a start or stop.
+-- Take the current state straight away, including when adjusting the slider.
+function M.ApplyMovementOpacity()
+	movement:SetScript("OnUpdate", nil)
+	if not ns.windowOpen or ns.db.settings.movingOpacity == 100 then
+		if movement.resting then
+			movement:UnregisterAllEvents()
+			M.frame:SetAlpha(movement.resting)
+			movement.resting = nil
+		end
+		return
+	end
+	if not movement.resting then
+		movement.resting = M.frame:GetAlpha()
+		movement:RegisterEvent("PLAYER_STARTED_MOVING")
+		movement:RegisterEvent("PLAYER_STOPPED_MOVING")
+	end
+	movement.moving = movement.resting * ns.db.settings.movingOpacity / 100
+	M.frame:SetAlpha(IsPlayerMoving() and movement.moving or movement.resting)
+end
+
+ns:On("WindowShown", M.ApplyMovementOpacity)
+ns:On("WindowHidden", M.ApplyMovementOpacity)
+ns:On("EnteringWorld", M.ApplyMovementOpacity)
+
 -- The modern window's ground. 0 is solid; 100 lets the world show through.
 -- The game's own frames have no ground to change.
 function M:ApplyOpacity()

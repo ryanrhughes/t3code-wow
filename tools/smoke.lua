@@ -752,6 +752,50 @@ check(f._scripts.OnGamePadStick(f, "Left", 0, -1) == false, "left stick consumed
 check(down(f, "PADFORWARD") == false and f._shown == false and not ns.Gamepad.capturing, "Start closes the window and gives the controller back")
 ns.Main:Open()
 check(ns.Gamepad.capturing, "reopened window takes the controller again")
+-- Movement changes the window's alpha without closing it or taking input away.
+do
+	local slider = ns.Settings.movingOpacity
+	local usual = slider:GetValue()
+	local function move(on)
+		Stub.moving = on
+		Stub.Fire(on and "PLAYER_STARTED_MOVING" or "PLAYER_STOPPED_MOVING")
+	end
+	slider:SetValue(40)
+	local selected = ns.Gamepad.selected
+	move(true)
+	Stub.Tick(0.05)
+	local midway = f:GetAlpha()
+	check(midway < 1 and midway > 0.4, "the classic window fades as the character starts moving")
+	move(false)
+	Stub.Tick(0.05)
+	check(f:GetAlpha() > midway and f:GetAlpha() < 1, "a quick stop reverses the fade from the current opacity")
+	move(true)
+	Stub.Tick(0.2)
+	check(f:GetAlpha() == 0.4 and ns.Gamepad.capturing and ns.Gamepad.selected == selected, "moving keeps the controller and its selection")
+	check(T3CodeLinkStrip:GetAlpha() == 1 and ns.Tracker.frame:GetAlpha() == 1, "movement leaves the link strip and tracker alone")
+	slider:SetValue(100)
+	check(f:GetAlpha() == 1, "turning fading off while moving restores the window immediately")
+	move(false)
+	move(true)
+	Stub.Tick(0.2)
+	check(f:GetAlpha() == 1, "the window stays at normal opacity with fading off")
+	slider:SetValue(usual)
+	check(f:GetAlpha() == usual / 100, "turning fading back on uses the current movement")
+	Stub.Fire("PLAYER_REGEN_DISABLED")
+	move(false)
+	Stub.Tick(0.2)
+	check(f:GetAlpha() == 1 and not ns.Gamepad.capturing, "stopping in combat restores opacity without taking the controller back")
+	Stub.Fire("PLAYER_REGEN_ENABLED")
+	move(true)
+	Stub.Tick(0.05)
+	f:Hide()
+	Stub.Tick(0.2)
+	ns.Main:Open()
+	check(f:GetAlpha() == usual / 100 and ns.Gamepad.capturing, "opening mid-movement starts faded, even after closing mid-fade")
+	Stub.moving = false
+	Stub.Fire("PLAYER_ENTERING_WORLD")
+	check(f:GetAlpha() == 1, "entering the world recovers from a missed stop")
+end
 -- Commands and skills from the controller: the bar's insert button, then a row.
 do
 	local saved = ns.Store.commands
@@ -1512,9 +1556,15 @@ do
 		end
 	end
 	check(ns.Settings.design.value == "classic", "the design dropdown starts on the game's look")
+	Stub.moving = true
+	Stub.Fire("PLAYER_STARTED_MOVING")
 	ns.Settings.design:Step(1)
 	local f = ns.Main.frame
 	check(f ~= old and ns.db.settings.theme == "modern", "choosing modern in the design dropdown rebuilds the window")
+	check(f:GetAlpha() == ns.Settings.movingOpacity:GetValue() / 100 and old:GetAlpha() == 1, "switching designs while moving fades only the new window")
+	Stub.moving = false
+	Stub.Fire("PLAYER_STOPPED_MOVING")
+	Stub.Tick(0.2)
 	check(ns.db.settings.accent == "class" and ns.db.settings.palette == "tokyo-night" and ns.Theme.ACCENT_HEX == "ff7aa2f7", "the window starts on Tokyo Night with class color, and the theme's accent until the class is known")
 	check(ns.Color("gold", "Start") == "|c" .. ns.Theme.ACCENT_HEX .. "Start|r", "a heading uses the accent instead of the game's gold")
 	-- Every color text carries is the theme's, so a light theme stays readable.
@@ -1874,12 +1924,27 @@ do
 	ns.Main:ShowPage("settings")
 	for _, b in ipairs(ns.Settings.nav) do if b.id == "window" then b:Click() end end
 	check(ns.Settings.heading:GetText() == "Window", "settings can open on Window")
+	local moving = ns.Settings.movingOpacity
+	local savedOpacity = moving:GetValue()
+	ns.Gamepad:Highlight(moving)
+	press(f, "PADDLEFT")
+	check(moving:IsVisible() and moving:GetValue() < savedOpacity and f:GetAlpha() == 1, "the controller can adjust movement opacity in Window without dimming a stationary window")
 	check(not ns.Settings.accent:GetParent():IsShown() and not ns.Settings.opacity:GetParent():IsShown(), "the window page leaves out accent and transparency")
 	for _, b in ipairs(ns.Settings.nav) do if b.id == "modern" then b:Click() end end
 	check(ns.Settings.heading:GetText() == "Modern" and ns.Settings.accent:GetParent():IsShown() and ns.Settings.opacity:GetParent():IsShown(), "accent and transparency are on the Modern page")
 	check(ns.Settings.opacity:GetValue() == 6 and ns.Settings.opacity.Text:GetText() == "6%" and math.abs(ns.Main.frame.ModernBg._color[4] - 0.94) < 0.001, "transparency starts at the dusk ground")
 	ns.Settings.opacity:SetValue(40)
 	check(ns.db.settings.windowClear == 40 and ns.Settings.opacity.Text:GetText() == "40%" and math.abs(ns.Main.frame.ModernBg._color[4] - 0.6) < 0.001 and math.abs(ns.Main.frame.ModernBand._color[4] - 0.6) < 0.001, "the transparency slider lets the world through the modern window")
+	Stub.moving = true
+	Stub.Fire("PLAYER_STARTED_MOVING")
+	Stub.Tick(0.2)
+	check(math.abs(f:GetAlpha() - moving:GetValue() / 100) < 0.001 and f.ModernBg._color[4] == 0.6, "movement fades the modern window without replacing its background transparency")
+	ns.Settings.opacity:SetValue(25)
+	Stub.moving = false
+	Stub.Fire("PLAYER_STOPPED_MOVING")
+	Stub.Tick(0.2)
+	check(f:GetAlpha() == 1 and f.ModernBg._color[4] == 0.75, "stopping keeps transparency changes made while moving")
+	moving:SetValue(savedOpacity)
 	ns.Settings.opacity:SetValue(0)
 	check(ns.db.settings.windowClear == 0 and ns.Main.frame.ModernBg._color[4] == 1, "solid puts the window back")
 	ns.db.settings.windowClear = 250
