@@ -126,9 +126,16 @@ SlashCmdList.T3CODE = function(msg)
 	elseif cmd == "status" then
 		Status()
 	elseif cmd == "tracker" then
-		ns.db.settings.tracker = not ns.db.settings.tracker
-		ns.Tracker:Refresh()
-		ns.Print("Tracker " .. (ns.db.settings.tracker and "shown" or "hidden"))
+		local where = rest:lower()
+		if where == "above" or where == "below" then
+			ns.Tracker:Dock(where == "above")
+		elseif where == "" then
+			ns.db.settings.tracker = not ns.db.settings.tracker
+			ns.Tracker:Refresh()
+			ns.Print("Tracker " .. (ns.db.settings.tracker and "shown" or "hidden"))
+		else
+			ns.Print("Use /t3 tracker to show or hide it, or /t3 tracker above or /t3 tracker below to move it.")
+		end
 	elseif cmd == "unlock" or cmd == "lock" then
 		ns.db.settings.trackerLocked = cmd == "lock"
 		ns.Print("Tracker " .. (cmd == "lock" and "locked" or "unlocked — drag its header to move it"))
@@ -164,6 +171,7 @@ SlashCmdList.T3CODE = function(msg)
 		ns.Print("/t3 new [text] — start a new thread")
 		ns.Print("/t3 report [what went wrong] — diagnostics + screenshot into the message box")
 		ns.Print("/t3 shot — attach a screenshot to your next message")
+		ns.Print("/t3 tracker above | below — put T3 Code above quests or below objectives")
 		ns.Print("/t3 selftest | usage | settings | status | tracker | unlock | lock | hush | errors")
 	end
 end

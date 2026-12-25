@@ -103,6 +103,7 @@ local DEFAULTS = {
 		collapsed = { snoozed = true, settled = true },
 		strip = true,
 		trackerLocked = true,
+		trackerAbove = false, -- opt in to a spot just before Quests in Forever
 		trackerAlways = true,
 		gameMenu = true,
 		minimapButton = true,

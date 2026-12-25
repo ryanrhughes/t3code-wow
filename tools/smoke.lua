@@ -1346,6 +1346,31 @@ do
 	frame()
 end
 
+-- Drop the tracker away from its original anchors and release Shift before the mouse.
+local function DragTracker(header, shift)
+	local f = header:GetParent()
+	local wasOpen, key = ns.windowOpen, IsShiftKeyDown
+	local started, stopped
+	f.StartMoving = function() started = true end
+	f.StopMovingOrSizing = function() stopped = true end
+	f.GetPoint = function() return "TOPLEFT", nil, "TOPLEFT", 64, -120 end
+	_G.IsShiftKeyDown = function() return shift end
+	header._scripts.OnMouseDown(header, "LeftButton")
+	header._scripts.OnDragStart(header)
+	_G.IsShiftKeyDown = key
+	header._scripts.OnDragStop(header)
+	header._scripts.OnMouseUp(header, "LeftButton")
+	f.StartMoving, f.StopMovingOrSizing, f.GetPoint = nil, nil, nil
+	check(ns.windowOpen == wasOpen and started == stopped, "dragging the tracker leaves the main window alone and ends any move")
+	return started
+end
+
+local function AboveQuestsControl()
+	for _, cb in ipairs(ns.Settings.checks) do
+		if cb.key == "trackerAbove" then return cb end
+	end
+end
+
 -- Tracker section follows the objective tracker, in the quest column.
 do
 	local f = ns.Tracker.frame
@@ -1357,30 +1382,70 @@ do
 	if WOWSTUB.flavor == "classic_era" then
 		-- No objective tracker to follow: a spot of its own on the screen, until dragged.
 		check(ns.Tracker.attached == "screen" and anchoredTo(UIParent), "Classic Era: tracker section stands on its own: " .. tostring(ns.Tracker.attached))
-		ns.db.settings.trackerPoint = { "CENTER", "CENTER", 10, 10 }
-		for _, t in ipairs(WOWSTUB.tickers) do t.fn() end
-		check(ns.Tracker.attached == "custom", "Classic Era: a dragged position is kept")
-		ns.db.settings.trackerPoint = nil
-		for _, t in ipairs(WOWSTUB.tickers) do t.fn() end
-		check(ns.Tracker.attached == "screen", "Classic Era: reset puts it back")
+		check(not AboveQuestsControl(), "Classic Era offers no placement inside a missing quest column")
 	else
 		check(ns.Tracker.attached == "below" and anchoredTo(ObjectiveTrackerFrame.NineSlice), "tracker section sits under the quests: " .. tostring(ns.Tracker.attached))
 		check(f:GetWidth() == 280, "same width as the objective tracker")
+		local q, otf = QuestObjectiveTracker, ObjectiveTrackerFrame
+		local function top() return select(5, q:GetPointByName("TOP")) end
+		local original = top()
+		local cb = AboveQuestsControl()
+		cb:Click()
+		local _, target, edge, _, space = f:GetPointByName("TOPLEFT")
+		check(target == q and edge == "TOPLEFT" and space >= f:GetHeight() and top() + space == original, "opting in puts T3 Code where Quests began and moves Quests below it")
+		check(select(2, q:GetPointByName("LEFT")) == otf and select(2, q:GetPointByName("TOP")) == otf, "quests keep both of their Blizzard anchors")
+		f:ToggleCollapsed()
+		check(top() > original - space and top() <= original - f:GetHeight(), "collapsing T3 Code gives the extra space back to quests")
+		f:ToggleCollapsed()
+		ns.Tracker:Refresh()
+		check(top() == original - space, "refreshing or expanding never adds the gap twice")
+		local section = CreateFrame("Frame", nil, otf)
+		q:SetPoint("TOP", section, "BOTTOM", 0, -10)
+		Stub.Tick(0.5)
+		check(select(2, q:GetPointByName("TOP")) == section and top() == -10 - space, "a preceding section can appear and T3 Code still comes immediately before Quests")
+		cb:Click()
+		check(top() == -10 and anchoredTo(otf.NineSlice), "turning the option off restores the most recent layout")
+		q:SetPoint("TOP", otf, "TOP", 0, original)
+		local combat = InCombatLockdown
+		_G.InCombatLockdown = function() return true end
+		SlashCmdList.T3CODE("tracker above")
+		check(top() == original and anchoredTo(otf.NineSlice), "turning the option on in combat leaves the quest anchors alone")
+		_G.InCombatLockdown = combat
+		ns:Fire("Combat", false)
+		check(top() == original - space and anchoredTo(q), "the requested placement takes effect after combat")
+		ns.db.settings.tracker = false
+		ns.Tracker:Refresh()
+		check(not f:IsShown() and top() == original, "hiding the tracker closes the space")
+		ns.db.settings.tracker = true
+		otf.NineSlice.GetBottom = function() return 3 end
+		ns.Tracker:Refresh()
+		check(top() == original and ns.Tracker.attached == "beside", "a full quest column keeps the last quest on screen")
+		otf.NineSlice.GetBottom = nil
+		ns.Tracker:Refresh()
+		check(top() == original - space, "T3 Code goes back above quests when there is room")
 		ObjectiveTrackerFrame.isCollapsed = true
 		for _, t in ipairs(WOWSTUB.tickers) do t.fn() end
-		check(ns.Tracker.attached == "header" and anchoredTo(ObjectiveTrackerFrame.Header), "under the header when All Objectives is collapsed")
+		check(top() == original and ns.Tracker.attached == "header" and anchoredTo(ObjectiveTrackerFrame.Header), "under the header when All Objectives is collapsed")
 		ObjectiveTrackerFrame.isCollapsed = nil
 		ObjectiveTrackerFrame._shown = false
 		for _, t in ipairs(WOWSTUB.tickers) do t.fn() end
 		check(ns.Tracker.attached == "replace", "takes the tracker's place when it's empty")
 		ObjectiveTrackerFrame._shown = true
-		ns.db.settings.trackerPoint = { "CENTER", "CENTER", 10, 10 }
-		for _, t in ipairs(WOWSTUB.tickers) do t.fn() end
-		check(ns.Tracker.attached == "custom", "a dragged position is kept")
-		ns.db.settings.trackerPoint = nil
-		for _, t in ipairs(WOWSTUB.tickers) do t.fn() end
-		check(ns.Tracker.attached == "below", "reset reattaches it")
+		SlashCmdList.T3CODE("tracker below")
+		check(ns.Tracker.attached == "below" and top() == original, "the below command returns to the original placement")
 	end
+	check(not DragTracker(f.Header, false) and not ns.db.settings.trackerPoint, "a locked drag without Shift leaves the tracker attached")
+	check(DragTracker(f.Header, true) and ns.db.settings.trackerLocked, "Shift-drag moves the classic tracker without unlocking it")
+	for _, t in ipairs(WOWSTUB.tickers) do t.fn() end
+	local point = ns.db.settings.trackerPoint
+	check(ns.Tracker.attached == "custom" and anchoredTo(UIParent) and point[3] == 64 and point[4] == -120, "the tracker keeps the dropped position independently of quests")
+	ns.Tracker:Dock(false)
+	check(ns.Tracker.attached == (ObjectiveTrackerFrame and "below" or "screen"), "reset returns the tracker to its default position")
+	local wasOpen = ns.windowOpen
+	f.Header._scripts.OnMouseDown(f.Header, "LeftButton")
+	f.Header._scripts.OnMouseUp(f.Header, "LeftButton")
+	check(ns.windowOpen ~= wasOpen, "a normal header click still toggles the window after dragging")
+	ns.Main:Toggle()
 
 	-- A link that goes stale on its own clock, with no update arriving to say so, still
 	-- reaches the tracker: the once-a-second tick notices the state changed.
@@ -1648,6 +1713,18 @@ do
 	local tf = ns.Tracker.frame
 	check(tf.Modern and tf.Modern.Bg._color[1] == ground[1] and tf.Modern.Band._shown ~= false, "the tracker wears the dusk card")
 	check(tf.Header._shown == false, "the objective tracker header steps aside")
+	if QuestObjectiveTracker then
+		AboveQuestsControl():Click()
+		check(ns.Tracker.attached == "above" and select(5, tf:GetPointByName("TOPLEFT")) >= tf:GetHeight(), "the modern switch reserves space for the card above quests")
+	end
+	check(DragTracker(tf.Modern.Band, true) and ns.Tracker.attached == "custom", "Shift-drag moves the modern tracker too")
+	if QuestObjectiveTracker then
+		check(not ns.db.settings.trackerAbove and select(5, QuestObjectiveTracker:GetPointByName("TOP")) == -38, "dragging the card away releases its space above quests")
+	end
+	SlashCmdList.T3CODE("unlock")
+	check(DragTracker(tf.Modern.Band, false), "the unlocked tracker still moves without Shift")
+	SlashCmdList.T3CODE("lock")
+	ns.Tracker:Dock(false)
 	check(tf.Lines[1] and tf.Lines[1].Sub:GetText() == "Finished · now", "a finished thread reads as a quiet status")
 	check(tf.Lines[1].Dot._shown == false and tf.Lines[1].Bar._shown == false, "a finished thread has no dot and no gold bar")
 	ns.Store.data.threads = { { id = "need", title = "Approve", s = "input", l = "Needs you", p = "p" } }

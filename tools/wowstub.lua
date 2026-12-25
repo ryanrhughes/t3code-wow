@@ -48,6 +48,11 @@ local GETTERS = {
 	GetAtlas = function(self) return self._atlas end,
 	GetVertexColor = function(self) local c = self._vertex or {} return c[1] or 1, c[2] or 1, c[3] or 1, c[4] or 1 end,
 	GetPoint = function() return "CENTER", nil, "CENTER", 0, 0 end,
+	GetPointByName = function(self, point)
+		for _, p in ipairs(self._points or {}) do
+			if p[1] == point then return unpack(p) end
+		end
+	end,
 	GetEditBox = function(self)
 		self._eb = self._eb or Stub.NewFrame("EditBox")
 		self._eb._owner = self
@@ -105,7 +110,13 @@ local SETTERS = {
 	SetAtlas = function(self, a) self._atlas = a end,
 	SetFrameLevel = function(self, l) self._level = l end,
 	EnableGamePadButton = function(self, on) self._gamepadEnabled = on end,
-	SetPoint = function(self, point, rel, ...) self._points = self._points or {} table.insert(self._points, { point, rel, ... }) end,
+	SetPoint = function(self, point, rel, ...)
+		self._points = self._points or {}
+		for i, p in ipairs(self._points) do
+			if p[1] == point then self._points[i] = { point, rel, ... } return end
+		end
+		table.insert(self._points, { point, rel, ... })
+	end,
 	ClearAllPoints = function(self) self._points = {} end,
 	SetColorTexture = function(self, r, g, b, a) self._color = { r, g, b, a or 1 } end,
 	SetVertexColor = function(self, r, g, b, a) self._vertex = { r, g, b, a or 1 } end,
@@ -446,6 +457,9 @@ if not CLASSIC_ERA then
 	ObjectiveTrackerFrame.Header = Stub.NewFrame("Frame", ObjectiveTrackerFrame)
 	ObjectiveTrackerFrame.NineSlice = Stub.NewFrame("Frame", ObjectiveTrackerFrame)
 	ObjectiveTrackerFrame.NineSlice._shown = true
+	_G.QuestObjectiveTracker = Stub.NewFrame("Frame", ObjectiveTrackerFrame, "QuestObjectiveTracker")
+	QuestObjectiveTracker:SetPoint("TOP", ObjectiveTrackerFrame, "TOP", 0, -38)
+	QuestObjectiveTracker:SetPoint("LEFT", ObjectiveTrackerFrame, "LEFT", 0, 0)
 	function ObjectiveTrackerFrame:IsCollapsed() return self.isCollapsed end
 	-- Fonts the addon picks only when the client has them.
 	for font in pairs({ Game15Font_Shadow = true, ObjectiveTrackerHeaderFont = true, ObjectiveTrackerLineFont = true }) do CreateFont(font) end

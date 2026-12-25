@@ -12,12 +12,8 @@ ns.Tracker = K
 local MAX_LINES = 6
 local WIDTH = 260
 
--- Where the section sits. By default it follows Blizzard's objective tracker as if
--- it were one of its sections: under the last one (Quests, usually), under the
--- "All Objectives" header when that's collapsed, or in the tracker's place when the
--- tracker has nothing to show. It only anchors to the tracker and never runs inside
--- it, so the tracker's secure quest-item buttons stay untouched. Dragging it (after
--- /t3 unlock) gives it a spot of its own; "Reset tracker" in Settings brings it back.
+-- The section stays a child of UIParent. Never add a module or padding provider
+-- to Blizzard's tracker: its layout runs through secure quest-item buttons.
 local function AttachState()
 	local p = ns.db.settings.trackerPoint
 	if p then return "custom" end
@@ -29,15 +25,109 @@ local function AttachState()
 	return "replace"
 end
 
-local function DefaultPoint(frame)
+-- Forever stacks Quests by its TOP anchor, then hangs the remaining sections
+-- from the one above. Offset just that anchor, keeping its original relative
+-- frame (All Objectives or a preceding section). No game frame depends on ours.
+local gap
+
+local function QuestSpace(q, otf, height)
+	if not q or not otf or q:IsForbidden() or q:GetParent() ~= otf then return 0 end
+	if q:IsAnchoringRestricted() or q:IsAnchoringSecret() then return 0 end
+	local point, relative, edge, x, y = q:GetPointByName("TOP")
+	-- Blizzard replaces these anchors on a quest update. Only undo a gap if
+	-- the point is still the one we set, never subtract it from a new layout.
+	if gap and (gap.quest ~= q or gap.relative ~= relative or gap.edge ~= edge or gap.x ~= x or gap.y ~= y) then
+		gap = nil
+	end
+	if not point or not relative or relative:IsForbidden() then return 0 end
+	if relative == otf then
+		if edge ~= "TOP" then return 0 end
+	elseif edge ~= "BOTTOM" or relative:GetParent() ~= otf then
+		return 0
+	end
+	local previous = gap and gap.height or 0
+	-- The background ends just below the last objective. Count space already
+	-- reserved so a full column doesn't alternate between two placements.
+	local bottom = height > 0 and not otf.NineSlice:IsAnchoringSecret() and otf.NineSlice:GetBottom()
+	local full = bottom and bottom + previous < height
+	if full then height = 0 end
+	if height == previous or InCombatLockdown() then return previous, full end
+	local base = gap and gap.base or y
+	q:SetPoint("TOP", relative, edge, x, base - height)
+	gap = nil
+	if height > 0 then
+		-- Read back the client's rounded offset so successive refreshes don't drift.
+		local applied = select(5, q:GetPointByName("TOP"))
+		if not applied or applied == base then return 0 end
+		gap = { quest = q, relative = relative, edge = edge, x = x, base = base, y = applied, height = height }
+	end
+	return height, full
+end
+
+-- A change in the distance to Quests tells us the game has laid it out again.
+-- Watch our own frame and wait for that layout to finish, without hooking the
+-- tracker or running addon code in its update.
+local watch
+local function WatchQuests(q, otf)
+	if watch then return end
+	watch = CreateFrame("Frame", nil, UIParent)
+	watch:SetWidth(1)
+	watch:SetPoint("TOP", otf, "TOP")
+	watch:SetPoint("BOTTOM", q, "TOP")
+	local Check = ns.Safe(function()
+		watch.pending = false
+		K:Place()
+	end)
+	watch:SetScript("OnSizeChanged", function()
+		if gap and not watch.pending then
+			watch.pending = true
+			C_Timer.After(0, Check)
+		end
+	end)
+end
+
+function K:Place(force)
+	local frame = self.frame
+	if not frame or self.dragging then return end
 	local state = AttachState()
-	K.attached = state
-	frame:ClearAllPoints()
 	local otf = ObjectiveTrackerFrame
+	local q = QuestObjectiveTracker
+	local above = state == "below" and ns.db.settings.trackerAbove and frame:IsShown()
+		and q and not q:IsForbidden() and q:IsShown() and q:GetParent() == otf
+	local space = 0
+	if above or gap then
+		local scale = above and q:GetEffectiveScale() / frame:GetEffectiveScale() or 1
+		local height = above and math.ceil((frame:GetHeight() + 4) / scale) or 0
+		local reserved, full = QuestSpace(q, otf, height)
+		if full then
+			state = "beside"
+		elseif above and reserved >= height then
+			WatchQuests(q, otf)
+			state, space = "above", reserved * scale
+		end
+	end
+
 	local width = WIDTH
+	if otf and state ~= "custom" and state ~= "screen" then
+		local w = otf:GetWidth()
+		if w and w > 120 then width = w end
+	end
+	if not force and self.attached == state and self.space == space and math.abs(width - frame:GetWidth()) < 1 then return end
+	self.attached, self.space = state, space
+	frame:ClearAllPoints()
 	if state == "custom" then
 		local p = ns.db.settings.trackerPoint
 		frame:SetPoint(p[1], UIParent, p[2], p[3], p[4])
+	elseif state == "above" then
+		frame:SetPoint("TOPLEFT", q, "TOPLEFT", 0, space)
+	elseif state == "beside" then
+		-- No room to shift the quests down without pushing one off the screen.
+		local left = q:GetLeft()
+		if left and left * q:GetEffectiveScale() < (width + 20) * frame:GetEffectiveScale() then
+			frame:SetPoint("TOPLEFT", q, "TOPRIGHT", 20, 0)
+		else
+			frame:SetPoint("TOPRIGHT", q, "TOPLEFT", -20, 0)
+		end
 	elseif state == "below" then
 		frame:SetPoint("TOP", otf.NineSlice, "BOTTOM", 0, -2)
 		frame:SetPoint("LEFT", otf, "LEFT", 0, 0)
@@ -49,11 +139,23 @@ local function DefaultPoint(frame)
 	else
 		frame:SetPoint("TOPRIGHT", UIParent, "TOPRIGHT", -320, -220)
 	end
-	if otf and state ~= "custom" and state ~= "screen" then
-		local w = otf:GetWidth()
-		if w and w > 120 then width = w end
-	end
 	frame:SetWidth(width)
+end
+
+function K:Dock(above)
+	if above and not QuestObjectiveTracker then
+		ns.Print("This version of WoW has no quest section to move above.")
+		return
+	end
+	ns.db.settings.trackerPoint = nil
+	ns.db.settings.trackerAbove = above
+	self:Place(true)
+	if above and self.attached == "beside" then
+		ns.Print("The quest list is full. T3 Code will move above Quests when there's room.")
+	elseif above and InCombatLockdown() and self.attached ~= "above" then
+		ns.Print("T3 Code will move above Quests after combat.")
+	end
+	if ns.Main.page == "settings" then ns.Settings:Refresh() end
 end
 
 local function Font(name, fallback)
@@ -163,6 +265,46 @@ local function CreateLine(parent)
 	return b
 end
 
+-- Shift lets the player move the section once without changing the lock.
+-- A drag also gets a mouse-up, which shouldn't open or close the window.
+local function SetupHeader(header, f)
+	local clicked
+	header:EnableMouse(true)
+	header:RegisterForDrag("LeftButton")
+	header:HookScript("OnMouseDown", function(_, button)
+		if button == "LeftButton" then clicked = ns.db.settings.trackerLocked end
+	end)
+	header:SetScript("OnDragStart", function()
+		clicked = false
+		if ns.db.settings.trackerLocked and not IsShiftKeyDown() then return end
+		f:StartMoving()
+		K.dragging = header
+	end)
+	local function StopDrag()
+		if K.dragging ~= header then return end
+		K.dragging = nil
+		f:StopMovingOrSizing()
+		f:SetUserPlaced(false)
+		local point, _, rel, x, y = f:GetPoint()
+		ns.db.settings.trackerPoint = { point, rel, x, y }
+		ns.db.settings.trackerAbove = false
+		K:Place(true)
+		if ns.Main.page == "settings" then ns.Settings:Refresh() end
+	end
+	header:SetScript("OnDragStop", StopDrag)
+	header:HookScript("OnHide", StopDrag)
+	header:SetScript("OnMouseUp", function(_, button)
+		if button == "LeftButton" and clicked then
+			clicked = false
+			ns.Main:Toggle()
+		end
+	end)
+	ns.UI.Tooltip(header, "T3 Code", function()
+		if ns.db.settings.trackerLocked then return "Click to open or close. Hold Shift and drag to move the tracker." end
+		return "Drag to move the tracker. Type /t3 lock to lock it in place."
+	end)
+end
+
 function K:Create()
 	if self.frame then return end
 	local f = CreateFrame("Frame", "T3CodeTracker", UIParent)
@@ -197,20 +339,7 @@ function K:Create()
 		end
 	end
 	header.Text:SetText("T3 Code")
-	header:EnableMouse(true)
-	header:RegisterForDrag("LeftButton")
-	header:SetScript("OnDragStart", function()
-		if not ns.db.settings.trackerLocked then f:StartMoving() end
-	end)
-	header:SetScript("OnDragStop", function()
-		f:StopMovingOrSizing()
-		f:SetUserPlaced(false)
-		local point, _, rel, x, y = f:GetPoint()
-		ns.db.settings.trackerPoint = { point, rel, x, y }
-	end)
-	header:SetScript("OnMouseUp", function(_, button)
-		if button == "LeftButton" and ns.db.settings.trackerLocked then ns.Main:Toggle() end
-	end)
+	SetupHeader(header, f)
 	f.Header = header
 
 	-- The module header template calls GetParent():ToggleCollapsed().
@@ -220,7 +349,6 @@ function K:Create()
 	end
 
 	f.Lines = {}
-	DefaultPoint(f)
 end
 
 local BAND = 22
@@ -239,20 +367,7 @@ function K:EnsureModern()
 	band:SetPoint("TOPRIGHT")
 	band:SetHeight(BAND)
 	band:SetFrameLevel((f:GetFrameLevel() or 1) + 5)
-	band:EnableMouse(true)
-	band:RegisterForDrag("LeftButton")
-	band:SetScript("OnDragStart", function()
-		if not ns.db.settings.trackerLocked then f:StartMoving() end
-	end)
-	band:SetScript("OnDragStop", function()
-		f:StopMovingOrSizing()
-		f:SetUserPlaced(false)
-		local point, _, rel, x, y = f:GetPoint()
-		ns.db.settings.trackerPoint = { point, rel, x, y }
-	end)
-	band:SetScript("OnMouseUp", function(_, button)
-		if button == "LeftButton" and ns.db.settings.trackerLocked then ns.Main:Toggle() end
-	end)
+	SetupHeader(band, f)
 	local label = band:CreateFontString(nil, "ARTWORK", "T3ModernBodyBold")
 	label:SetPoint("LEFT", 10, 0)
 	label:SetText("T3 Code")
@@ -350,10 +465,10 @@ end
 function K:Refresh(resetPosition)
 	if not self.frame then return end
 	local f = self.frame
-	if resetPosition then DefaultPoint(f) end
 	local s = ns.db.settings
 	if not s.tracker then
 		f:Hide()
+		self:Place(resetPosition)
 		return
 	end
 
@@ -374,6 +489,7 @@ function K:Refresh(resetPosition)
 
 	if #entries == 0 and not notice and not s.trackerAlways then
 		f:Hide()
+		self:Place(resetPosition)
 		return
 	end
 	f:Show()
@@ -455,6 +571,7 @@ function K:Refresh(resetPosition)
 	else
 		f:SetHeight(-y + (theme and 8 or 4))
 	end
+	self:Place(resetPosition)
 end
 
 ns:On("Login", function()
@@ -467,14 +584,9 @@ ns:On("Login", function()
 	K:Refresh()
 end)
 
--- Follow the tracker when it collapses, empties or comes back. Twice a second is
--- plenty for a collapse the player can see.
-C_Timer.NewTicker(0.5, ns.Safe(function()
-	if not K.frame then return end
-	local otf = ObjectiveTrackerFrame
-	local resized = otf and K.attached ~= "custom" and K.attached ~= "screen" and math.abs((otf:GetWidth() or 0) - K.frame:GetWidth()) > 1
-	if K.attached ~= AttachState() or resized then DefaultPoint(K.frame) end
-end))
+-- Follow the tracker when it collapses, empties or comes back.
+C_Timer.NewTicker(0.5, ns.Safe(function() K:Place() end))
+ns:On("Combat", function(inCombat) if not inCombat then K:Place() end end)
 ns:On("DataChanged", function() K:Refresh() end)
 ns:On("LinkChanged", function() K:Refresh() end)
 
